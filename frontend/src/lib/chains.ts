@@ -60,6 +60,13 @@ export interface Deployment {
   /** Plain EVM chain RPC (no gen_*). Rate-limited without a Conduit key. Use for the pool contract. */
   chainRpc: string;
   chainExplorer: string;
+  /**
+   * First epoch (Staking.epoch()) in which this deployment accepts GenLayer transactions
+   * (intelligent-contract deploys, writes, appeals). Before it, only the EVM layer is usable:
+   * plain chain transactions and reads. Unset = open since genesis. Checked live, never assumed:
+   * lib/genlayer/readiness.ts.
+   */
+  overlayFromEpoch?: number;
   contracts: {
     addressManager: Address;
     consensusMain: Address;
@@ -99,6 +106,50 @@ const BRADBURY_PHASE_3: Deployment = {
 /** The Bradbury deployment this app talks to. */
 export const BRADBURY: Deployment = BRADBURY_PHASE_3;
 
+/**
+ * Clarke (consensus v0.6.1, deployed 2026-11-26 on chain 4221), live ALONGSIDE Phase 3: same
+ * chain, chain RPC, explorer and GEN balances; told apart only by contract address.
+ *
+ * Sources: genlayerlabs/genlayer-networks clarke/testnet_deployments.json (key
+ * genlayerOrbitTestnet.deployment_clarke). Every address below was read back from the Clarke
+ * AddressManager on the live chain on 2026-12-07 (getAddress(name)), and each has code.
+ *
+ * Node RPC https://rpc.clarke.genlayer.com (published 2026-12-07; load balancer
+ * "stakegen-clarke-phase-1"). Checked 2026-12-07: chain 4221 with Bradbury's genesis hash,
+ * gen_syncing answers (1 block behind), gen_getTransactionLifecycle reads Clarke's
+ * ConsensusData (a Phase 3 tx is "Uninitialized" there), eth_* reads pass through (2-12 s),
+ * eth_sendRawTransaction is "method not found" (sends go to the chain RPC, as on Phase 3).
+ * A gen_call deploy simulation (contracts/load-check.mjs) fails "failed to get fee inputs" on
+ * Clarke AND on the Phase 3 node alike (2026-12-07), so that is the check, not Clarke's epoch.
+ * NEXT_PUBLIC_CLARKE_GENLAYER_RPC overrides the node.
+ *
+ * Epoch 0 started 2026-11-26 13:05:24 UTC and cannot end before 2026-12-10 13:05:24 UTC. No
+ * GenLayer transaction can run before epoch 1 (`overlayFromEpoch`). Uptime has no Clarke job
+ * yet: this entry is config only, and not in `CHAINS` (no jobs UI, no signer, no pool).
+ */
+export const CLARKE: Deployment = {
+  name: "GenLayer Clarke",
+  chainId: 4221,
+  genesisHash: "0x17d89764d4f4f963158fc4c5e8f2cb670c2837740b35f37081c12860c3df97e4",
+  genesisBlock: 713692,
+  genlayerRpc: process.env.NEXT_PUBLIC_CLARKE_GENLAYER_RPC?.trim() || "https://rpc.clarke.genlayer.com",
+  ethRpc: "https://rpc.testnet-chain.genlayer.com",
+  chainRpc: "https://rpc.testnet-chain.genlayer.com",
+  chainExplorer: "https://scan.testnet-chain.genlayer.com",
+  overlayFromEpoch: 1,
+  contracts: {
+    addressManager: "0xA79dA7c238905fD0F10298cD579B0733ad1B1d0E",
+    consensusMain: "0xa44222E0beDaB12329557499ae6E555b1c9D02ee",
+    consensusData: "0x16Ef1E1EF400A7fE0e572445974b95DA17370de9",
+    staking: "0x711d111510Af2Bb35c3929b709677a1E9f8ffce2",
+    stakingData: "0x71363633A2E3a1F992999703A91190d623863859",
+    feeManager: "0xd072dce2439d46C1F972810C6593D744c919b48a",
+    roundsStorage: "0xefD3b249591a0fBe1cdf6d3b4e36e7D8Dee7d4C4",
+    appeals: "0xd6a836eb592Dd0b216f65bDc954Ca5bCff5DDaa2",
+    validatorWalletFactory: "0xB169708a4a1C14503906C4eCfA07A61E5968209E",
+  },
+};
+
 function withAddress<T extends { address: Address } | null>(c: T, address: Address): T {
   if (c === null) throw new Error("genlayer-js chain is missing a contract this override expects");
   return { ...c, address };
@@ -122,6 +173,13 @@ function chainFor(d: Deployment): GenLayerChain {
 }
 
 export const bradburyChain: GenLayerChain = chainFor(BRADBURY);
+
+/**
+ * Clarke through the pinned genlayer-js 2.0.0-rc.2 ABIs. NOT yet checked that Clarke's v0.6.1
+ * ABIs match them (genlayer-js 2.2.0 ships `testnetClarke`): do that before the first Clarke
+ * transaction, at epoch 1.
+ */
+export const clarkeChain: GenLayerChain = chainFor(CLARKE);
 
 export type NetworkKey = "studio" | "bradbury";
 
