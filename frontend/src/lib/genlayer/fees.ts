@@ -38,9 +38,39 @@ export const DEFAULT_BRADBURY_FEES: FeesDistribution = {
   executionBudgetPerRound: 25_000_000_000_000_000n, // 0.025 GEN
   rotations: [1n],
   maxPriceGenPerTimeUnit: 2n,
-  storageFeeMaxGasPrice: 300_000_000n,
-  receiptFeeMaxGasPrice: 300_000_000n,
+  // See PRICE_CAP below: 120 gwei, was 0.3 gwei until 2026-12-07.
+  storageFeeMaxGasPrice: 120_000_000_000n,
+  receiptFeeMaxGasPrice: 120_000_000_000n,
 };
+
+// Gas-price spikes (2026-12-07). Chain 4221's base fee sits at its 0.01 gwei floor but climbs to
+// 1-74 gwei while the consensus/node team load-tests the chain (Arbitrum speed limit 7M gas/s;
+// infra: expected, no cap coming). Two things broke during spikes:
+//  - FeeManager (useChainDerivedReceiptPrice) prices the receipt at 16 x the tx's gas price
+//    (FeeManager 0x31dc6249() = 16) and addTransaction reverts MaxPriceExceeded(price, cap) when
+//    that exceeds storageFeeMaxGasPrice / receiptFeeMaxGasPrice. At the old 0.3 gwei caps every
+//    tx above 0.01875 gwei reverted (tick 723, 0xf8858dd0…: MaxPriceExceeded(613 gwei, 0.3 gwei)).
+//  - The tx's gas price had no headroom over the base fee (rpcRoute.ts now adds 25%).
+// The caps do not change the deposit (calculateRoundFees quotes 0.05 GEN at 0.3 and at 120 gwei
+// alike), and the receipt is paid from the 0.025 GEN execution budget, refunded if unused. A
+// receipt (~248k gas) costs 248k x 16 x the gas price: 0.02 GEN at 5 gwei, about the budget. So
+// above GAS_PRICE_CEILING a submit is skipped, not sent; up to it the caps leave 1.5x room for
+// the price to rise between our read and the SDK's own.
+
+/** Above this gas price (wei, headroom included) a Bradbury submit is skipped. */
+export const GAS_PRICE_CEILING = 5_000_000_000n; // 5 gwei
+/** FeeManager's receipt price = this x the tx gas price (0x31dc6249(), read 2026-12-07). */
+export const RECEIPT_PRICE_MULTIPLIER = 16n;
+export const PRICE_CAP = (GAS_PRICE_CEILING * RECEIPT_PRICE_MULTIPLIER * 3n) / 2n; // 120 gwei
+
+export const GAS_SPIKE_PREFIX = "skipped: chain gas price spike";
+
+/** Why a submit at `gasPrice` (wei) is skipped, or null to send it. */
+export function gasSpikeRefusal(gasPrice: bigint, ceiling: bigint = GAS_PRICE_CEILING): string | null {
+  if (gasPrice <= ceiling) return null;
+  const gwei = (w: bigint) => (Number(w) / 1e9).toFixed(2);
+  return `${GAS_SPIKE_PREFIX}: ${gwei(gasPrice)} gwei is above the ${gwei(ceiling)} gwei ceiling; not sent`;
+}
 
 type Env = Record<string, string | undefined>;
 
@@ -82,12 +112,14 @@ export function feesFor(n: NetworkKey, env: Env = process.env): { distribution: 
 interface Submitter {
   deployContract(a: Record<string, unknown>): Promise<unknown>;
   writeContract(a: Record<string, unknown>): Promise<unknown>;
+  request?(a: { method: string; params?: unknown[] }): Promise<unknown>;
 }
 
 /**
  * Wrap a genlayer-js client so every deploy and write carries the network's
- * fee distribution (unless the caller passes its own). Reads, getTransaction
- * and appeals pass through untouched.
+ * fee distribution (unless the caller passes its own), and is skipped during
+ * a gas-price spike (gasSpikeRefusal). Reads, getTransaction and appeals pass
+ * through untouched.
  */
 export function withFees<C extends Submitter>(client: C, n: NetworkKey, env: Env = process.env): C {
   const fees = feesFor(n, env);
@@ -95,7 +127,14 @@ export function withFees<C extends Submitter>(client: C, n: NetworkKey, env: Env
   return new Proxy(client, {
     get(target, prop, receiver) {
       if (prop === "deployContract" || prop === "writeContract") {
-        return (a: Record<string, unknown>) => target[prop]({ fees, ...a });
+        return async (a: Record<string, unknown>) => {
+          // The same eth_gasPrice the SDK signs with (headroom from rpcRoute.ts included).
+          if (target.request) {
+            const refusal = gasSpikeRefusal(BigInt((await target.request({ method: "eth_gasPrice" })) as string));
+            if (refusal) throw new Error(refusal);
+          }
+          return target[prop]({ fees, ...a });
+        };
       }
       return Reflect.get(target, prop, receiver);
     },

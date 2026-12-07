@@ -5,6 +5,7 @@ import { BRADBURY } from "@/lib/chains";
 import {
   _clearRoutesForTests,
   GAS_FALLBACK_REFUSED,
+  GAS_PRICE_HEADROOM_PCT,
   routeDeployment,
   routeRpc,
   rpcTarget,
@@ -52,6 +53,17 @@ describe("routeRpc", () => {
   afterEach(() => {
     globalThis.fetch = realFetch;
     _clearRoutesForTests();
+  });
+
+  it("adds 25% headroom to eth_gasPrice (rounded up), retried like any routed read", async () => {
+    routeRpc(NODE, CHAIN);
+    expect(GAS_PRICE_HEADROOM_PCT).toBe(125n);
+    replies = [internal, ok("0x989681")]; // 10_000_001 wei after one -32603
+    const r = await (await fetch(NODE, { method: "POST", body: body("eth_gasPrice") })).json();
+    expect(BigInt(r.result)).toBe(12_500_002n);
+    expect(calls).toEqual([CHAIN, CHAIN]);
+    replies = [ok("0x1")];
+    await fetch(NODE, { method: "POST", body: body("eth_blockNumber") }).then((x) => x.json()).then((j) => expect(j.result).toBe("0x1"));
   });
 
   it("sends every eth_* for the node to the chain RPC and keeps gen_* on the node", async () => {

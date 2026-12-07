@@ -111,6 +111,30 @@ async function attempt(f: Fetch, target: string, init: Parameters<Fetch>[1]): Pr
   return { res: copy, retry: false };
 }
 
+/**
+ * Headroom on the gas price genlayer-js signs with (legacy txs: it signs exactly eth_gasPrice).
+ * The base fee can rise between the quote and inclusion, and a tx priced below it is refused
+ * ("max fee per gas less than block base fee": tick 571, 1.325453 vs 1.325997 gwei). Arbitrum
+ * charges only the base fee, so the extra 25% is not spent. See fees.ts for the price caps.
+ */
+export const GAS_PRICE_HEADROOM_PCT = 125n;
+
+async function withGasPriceHeadroom(res: Response): Promise<Response> {
+  const text = await res.text();
+  let out = text;
+  try {
+    const j = JSON.parse(text);
+    if (typeof j?.result === "string" && /^0x[0-9a-f]+$/i.test(j.result)) {
+      const p = BigInt(j.result);
+      j.result = "0x" + ((p * GAS_PRICE_HEADROOM_PCT + 99n) / 100n).toString(16);
+      out = JSON.stringify(j);
+    }
+  } catch {
+    // not JSON: hand it back as it came
+  }
+  return new Response(out, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
 async function routedRead(f: Fetch, target: string, init: Parameters<Fetch>[1]): Promise<Response> {
   const first = await attempt(f, target, init);
   if (!first.retry && "res" in first) return first.res;
@@ -129,6 +153,7 @@ export function routeRpc(from: string, to: string): void {
     const target = url ? rpcTarget(url, init?.body) : null;
     if (!target) return current(input, init);
     const call = callOf(init?.body)!;
+    if (call.method === "eth_gasPrice") return withGasPriceHeadroom(await routedRead(current, target, init));
     if (!SENDS.has(call.method)) return routedRead(current, target, init);
     if (call.method === "eth_sendRawTransaction" && usesGasFallback(call.params[0])) {
       return rpcError(call.id, GAS_FALLBACK_REFUSED);

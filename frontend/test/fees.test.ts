@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { toFunctionSelector } from "viem";
 import { createClient } from "genlayer-js";
-import { DEFAULT_BRADBURY_FEES, feesFor, withFees } from "@/lib/genlayer/fees";
+import {
+  DEFAULT_BRADBURY_FEES,
+  feesFor,
+  GAS_PRICE_CEILING,
+  GAS_SPIKE_PREFIX,
+  gasSpikeRefusal,
+  PRICE_CAP,
+  RECEIPT_PRICE_MULTIPLIER,
+  withFees,
+} from "@/lib/genlayer/fees";
 import { bradburyChain } from "@/lib/chains";
 
 function fakeClient() {
@@ -74,6 +83,18 @@ describe("withFees", () => {
     expect(c.calls[0].fees).toBe(own);
   });
 
+  it("skips a submit when the gas price is above the ceiling; sends at or below it", async () => {
+    const c = { ...fakeClient(), price: "0x0", async request() { return this.price; } };
+    const w = withFees(c, "bradbury", {});
+    c.price = "0x" + GAS_PRICE_CEILING.toString(16);
+    await w.writeContract({ address: "0xa", functionName: "bump", args: [1n] });
+    expect(c.calls).toHaveLength(1);
+    c.price = "0x" + (GAS_PRICE_CEILING + 1n).toString(16);
+    await expect(w.deployContract({ code: "x", args: [] })).rejects.toThrow(GAS_SPIKE_PREFIX);
+    await expect(w.writeContract({ address: "0xa", functionName: "bump", args: [1n] })).rejects.toThrow(/5\.00 gwei ceiling/);
+    expect(c.calls).toHaveLength(1); // nothing reached the SDK
+  });
+
   it("Studio clients are returned unchanged", () => {
     const c = fakeClient();
     expect(withFees(c, "studio", {})).toBe(c);
@@ -144,5 +165,20 @@ describe("Bradbury submission encoding", () => {
       toFunctionSelector("addTransaction(address,address,uint256,uint256,bytes,uint256)"),
     ];
     expect(legacy).not.toContain(sent!.data.slice(0, 10));
+  });
+});
+
+// Tick 723 (2026-12-07, tx 0xf8858dd0…) reverted MaxPriceExceeded(613158224000, 300000000):
+// FeeManager prices the receipt at 16 x the tx gas price (38.32 gwei) and the cap was 0.3 gwei.
+describe("price caps vs gas-price spikes", () => {
+  it("the caps cover 16 x the ceiling with 1.5x room; tick 723's price is skipped, not sent", () => {
+    const d = DEFAULT_BRADBURY_FEES;
+    expect(d.storageFeeMaxGasPrice).toBe(PRICE_CAP);
+    expect(d.receiptFeeMaxGasPrice).toBe(PRICE_CAP);
+    expect(PRICE_CAP).toBe(120_000_000_000n);
+    expect(GAS_PRICE_CEILING * RECEIPT_PRICE_MULTIPLIER * 3n).toBeLessThanOrEqual(PRICE_CAP * 2n);
+    expect(gasSpikeRefusal(10_000_000n)).toBeNull(); // the 0.01 gwei floor
+    expect(gasSpikeRefusal(2_000_000_000n)).toBeNull(); // a 2 gwei spike is paid
+    expect(gasSpikeRefusal(38_322_389_000n)).toMatch(/^skipped: chain gas price spike: 38\.32 gwei/);
   });
 });
