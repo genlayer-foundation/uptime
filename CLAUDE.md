@@ -61,7 +61,7 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
 - Migrations are append-only `frontend/migrations/NNN_*.sql`, applied by
   `npm run db:migrate`. 001 is the jobs schema, 010 the mailer's, 011 the Heartbeat's results, 012 the self-serve alert settings,
   013 lets the Heartbeat record `write` probes (KV is only a fallback without `DATABASE_URL` or before
-  011 + 013; see README "Store"), 014 indexes manual runs.
+  011 + 013; see README "Store"), 014 indexes manual runs, 015 is the chain heartbeat's.
 - **"Run now" is the visitor's, end to end** (`lib/jobs/manual.ts`): their wallet signs and pays,
   the server records a tx only after reading it from the chain (sender, contract, byte-exact
   calldata, age, unused hash). Manual runs (group `manual`) are never billed to the pool, never
@@ -93,7 +93,10 @@ contracts/src/mail_escrow.py    email credit escrow, fee released on DKIM eviden
 frontend/public/heartbeat/      fixtures the contract fetches
 frontend/src/lib/heartbeat/     runner (tick/reconcile), store (Postgres; KV fallback), probe catalogue, summary
 frontend/src/app/api/cron/      heartbeat (hourly, legacy) + dispatch (5 min) + reconcile (10 min) + settle (hourly)
+                                + chain (5 min at :02: the GenLayer Testnet Chain heartbeat, lib/chainbeat)
 frontend/src/app/api/heartbeat  public JSON (summary, or ?format=rows for Grafana)
+frontend/src/app/api/chain-heartbeat  the chain heartbeat's public JSON (same two shapes)
+contracts/evm/src/ChainHeartbeat.sol  the chain heartbeat's contract call (deployed, address in INTEGRATIONS.md)
 frontend/src/lib/jobs/          jobs backend: types (shared), spec, schedule/cron, repo (pg),
                                 executor, gate, service, auth (SIWE), pool, presets, export
 frontend/src/lib/pool/abi.ts    UptimePool ABI (client-safe)
