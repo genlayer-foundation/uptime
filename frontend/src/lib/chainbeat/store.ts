@@ -2,6 +2,39 @@
 import { getPool } from "@/lib/jobs/db";
 import type { ChainBeatRecord, ChainBeatStore } from "./runner";
 
+export const MIGRATION_015 = "015_chain_heartbeat.sql";
+/** migrations/015_chain_heartbeat.sql, verbatim (test/chainbeat.test.ts checks it). */
+export const MIGRATION_015_SQL = `CREATE TABLE IF NOT EXISTS chain_heartbeat_runs (
+  slot        BIGINT PRIMARY KEY,
+  started_at  BIGINT NOT NULL,
+  ok          BOOLEAN,
+  record      JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chain_heartbeat_runs_started_idx ON chain_heartbeat_runs (started_at);`;
+
+/**
+ * Applies migration 015 from inside the app when its table is missing (the production DATABASE_URL
+ * is only readable by the deployment). Idempotent, and recorded in schema_migrations exactly as
+ * scripts/migrate.mjs does, so a later `npm run db:migrate` skips it.
+ */
+export async function ensureChainBeatTable(): Promise<void> {
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(MIGRATION_015_SQL);
+    await client.query(
+      "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+    );
+    await client.query("INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING", [MIGRATION_015]);
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 export const pgChainBeatStore: ChainBeatStore = {
   async claim(slot, startedAt) {
     const { rowCount } = await getPool().query(

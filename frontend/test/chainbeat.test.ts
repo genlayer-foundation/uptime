@@ -3,6 +3,9 @@
 import { describe, expect, it } from "vitest";
 import { runChainBeat, SLOT_SEC, STALL_SEC, type ChainBeatRecord, type ChainIO, type Receipt } from "@/lib/chainbeat/runner";
 import { chainBeatRow, summarizeChainBeats } from "@/lib/chainbeat/summary";
+import { MIGRATION_015, MIGRATION_015_SQL } from "@/lib/chainbeat/store";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 const GENESIS = "0x17d89764d4f4f963158fc4c5e8f2cb670c2837740b35f37081c12860c3df97e4";
 const NOW_MS = 1_796_652_120_000; // a :02 slot
@@ -126,5 +129,14 @@ describe("summary", () => {
     const s = summarizeChainBeats([a, b], a.startedAt - 4 * SLOT_SEC, a.startedAt + SLOT_SEC + 1);
     expect(s).toMatchObject({ runs: 2, passed: 1, failed: 1, missed: 3, passRate: 0.5, baseFeeGwei: { max: 0.01 } });
     expect(chainBeatRow(b)).toMatchObject({ ok: 0, transfer_ok: 0, call_ok: 1, base_fee_gwei: 0.01, error: "transfer: x" });
+  });
+});
+
+describe("migration 015 inlined for the cron", () => {
+  it("matches migrations/015_chain_heartbeat.sql, comments aside", () => {
+    const strip = (sql: string) =>
+      sql.split("\n").map((l) => l.replace(/--.*$/, "").replace(/\s+/g, " ").trim()).filter(Boolean).join(" ");
+    const file = readFileSync(path.join(__dirname, "..", "migrations", MIGRATION_015), "utf8");
+    expect(strip(MIGRATION_015_SQL)).toBe(strip(file));
   });
 });
