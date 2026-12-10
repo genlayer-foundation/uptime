@@ -61,11 +61,15 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
 - Migrations are append-only `frontend/migrations/NNN_*.sql`, applied by
   `npm run db:migrate`. 001 is the jobs schema, 010 the mailer's, 011 the Heartbeat's results, 012 the self-serve alert settings,
   013 lets the Heartbeat record `write` probes (KV is only a fallback without `DATABASE_URL` or before
-  011 + 013; see README "Store"), 014 indexes manual runs, 015 is the chain heartbeat's (its cron applies 015 itself when the table is missing: the production `DATABASE_URL` is sensitive and only the deployment can read it).
+  011 + 013; see README "Store"), 014 indexes manual runs, 015 was the dedicated chain heartbeat's (retired 2026-12-10: it is now an ordinary job with EVM steps; the table is unused).
 - **"Run now" is the visitor's, end to end** (`lib/jobs/manual.ts`): their wallet signs and pays,
   the server records a tx only after reading it from the chain (sender, contract, byte-exact
   calldata, age, unused hash). Manual runs (group `manual`) are never billed to the pool, never
   alert, and are never advanced by reconcile (that would sign with the relayer).
+- **EVM steps** (`evm-write`, `evm-read`, Bradbury jobs only) run on the GenLayer Testnet Chain and are
+  signed by the Bradbury relayer, so `lib/jobs/targets.ts` guards them exactly like GenLayer writes: value 0,
+  no system contracts (pools, both consensus deployments, the relayer), ChainHeartbeat only under the job's id.
+  The "Testnet Chain Heartbeat" is an ordinary template; the Foundation's copy is a public system job.
 - **UptimePool v2** (`contracts/evm/src/UptimePoolV2.sol`, community pools) is switched on by
   `UPTIME_POOL_V2_BRADBURY` alone; unset = v1 everywhere and the backing UI hidden.
 
@@ -93,10 +97,9 @@ contracts/src/mail_escrow.py    email credit escrow, fee released on DKIM eviden
 frontend/public/heartbeat/      fixtures the contract fetches
 frontend/src/lib/heartbeat/     runner (tick/reconcile), store (Postgres; KV fallback), probe catalogue, summary
 frontend/src/app/api/cron/      heartbeat (hourly, legacy) + dispatch (5 min) + reconcile (10 min) + settle (hourly)
-                                + chain (5 min at :02: the GenLayer Testnet Chain heartbeat, lib/chainbeat)
 frontend/src/app/api/heartbeat  public JSON (summary, or ?format=rows for Grafana)
-frontend/src/app/api/chain-heartbeat  the chain heartbeat's public JSON (same two shapes)
-contracts/evm/src/ChainHeartbeat.sol  the chain heartbeat's contract call (deployed, address in INTEGRATIONS.md)
+contracts/evm/src/ChainHeartbeat.sol  the "Testnet Chain Heartbeat" template's contract (deployed, address in INTEGRATIONS.md)
+frontend/src/lib/jobs/evm.ts          EVM steps (evm-write / evm-read) on the GenLayer Testnet Chain, signed by the Bradbury relayer
 frontend/src/lib/jobs/          jobs backend: types (shared), spec, schedule/cron, repo (pg),
                                 executor, gate, service, auth (SIWE), pool, presets, export
 frontend/src/lib/pool/abi.ts    UptimePool ABI (client-safe)

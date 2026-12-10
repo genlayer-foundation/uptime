@@ -13,9 +13,14 @@
 // files under is always this job's own, set by the server ({{job_id}}).
 // Reads are not restricted: they sign nothing.
 
-import { BRADBURY } from "@/lib/chains";
+import { BRADBURY, CLARKE } from "@/lib/chains";
 import { parseWalletList } from "./allowlist";
+import { CHAIN_HEARTBEAT_CONTRACT, CHAIN_HEARTBEAT_V1 } from "./presets";
 import type { Step } from "./types";
+
+// Both write kinds sign with the relayer: GenLayer writes and EVM calls (the same key, the same
+// chain 4221, where the pools live).
+const signsAsRelayer = (s: Step) => s.kind === "write" || s.kind === "evm-write";
 
 type Env = Record<string, string | undefined>;
 
@@ -42,13 +47,16 @@ function listed(names: string[], env: Env): Set<string> {
  */
 export function systemTargets(env: Env = process.env): Set<string> {
   const out = listed(SYSTEM_ENV, env);
-  for (const a of Object.values(BRADBURY.contracts)) out.add(a.toLowerCase());
+  // Both consensus deployments on chain 4221, and the retired ChainHeartbeat that is keyed by sender only.
+  for (const a of [...Object.values(BRADBURY.contracts), ...Object.values(CLARKE.contracts), CHAIN_HEARTBEAT_V1]) {
+    out.add(a.toLowerCase());
+  }
   for (const a of parseWalletList(env.UPTIME_BLOCKED_TARGETS)) out.add(a);
   return out;
 }
 
 export function presetTargets(env: Env = process.env): Set<string> {
-  return listed(PRESET_ENV, env);
+  return listed(PRESET_ENV, env).add(CHAIN_HEARTBEAT_CONTRACT.toLowerCase());
 }
 
 /** Why these steps may not be saved, or null. Addresses behind "$step.address" are checked at run time. */
@@ -56,7 +64,7 @@ export function stepsRefusal(steps: Step[], env: Env = process.env): string | nu
   const system = systemTargets(env);
   const presets = presetTargets(env);
   for (const s of steps) {
-    if (s.kind !== "write") continue;
+    if (!signsAsRelayer(s)) continue;
     const to = s.contract.toLowerCase();
     if (system.has(to)) return `step "${s.id}": ${s.contract} is a system contract and cannot be called by a job`;
     if (presets.has(to) && !(typeof s.args[0] === "string" && OWN_ID.has(s.args[0]))) {
@@ -78,7 +86,7 @@ export function callRefusal(
   relayer: string,
   env: Env = process.env
 ): string | null {
-  if (step.kind !== "write") return null;
+  if (!signsAsRelayer(step)) return null;
   const to = (address ?? "").toLowerCase();
   if (systemTargets(env).has(to) || to === relayer.toLowerCase()) return `${address} is a system contract and cannot be called by a job`;
   if (presetTargets(env).has(to) && args[0] !== job.id) return `the first argument of ${step.method} must be this job's id ({{job_id}})`;

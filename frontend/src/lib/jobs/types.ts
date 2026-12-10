@@ -11,6 +11,12 @@
 // that deploy step in the same run, else by its latest accepted run.
 // String args may use placeholders, expanded per run:
 //   {{job_id}} {{run_id}} {{slot}} (unix seconds) {{relayer}} (the signer)
+// EVM steps ("evm-write", "evm-read") run on the GenLayer Testnet Chain, the EVM
+// chain under Bradbury (chain 4221); only Bradbury jobs may have them. `method` is
+// a Solidity signature: "beat(string,uint256)", or for a read with its return
+// types "beaten(address,string,uint256) returns (bool)". `contract` is a 0x address.
+// An evm-read records { value, block, blockAgeSec, baseFeeGwei }; an evm-write
+// { block, gasUsed, gasPriceGwei, baseFeeGwei }.
 // Assertions run on a step's recorded `result` (dot `path`, e.g.
 // "result.ok"); a run passes when every step succeeded and every assertion
 // on a step of that run holds.
@@ -30,7 +36,9 @@ export type Step =
       schedule?: Schedule;
     }
   | { kind: "deploy"; id: string; code?: string; preset?: string; args: unknown[]; schedule?: Schedule }
-  | { kind: "read"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule };
+  | { kind: "read"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule }
+  | { kind: "evm-write"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule }
+  | { kind: "evm-read"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule };
 
 export type Assertion = {
   step: string;

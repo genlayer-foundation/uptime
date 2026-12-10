@@ -2,6 +2,7 @@
 // API, the executor and the tests share it. The server's answer is the one
 // that counts; a UI may run validateJobInput too, for early feedback.
 
+import { evmFunction, isEvmKind } from "./evmAbi";
 import { validateSchedule } from "./schedule";
 import type { Assertion, Network, Schedule, Step, StepRun } from "./types";
 
@@ -113,8 +114,22 @@ export function validateSteps(raw: unknown): Step[] {
         if (code && code.length > MAX_CODE) fail(`${L}: contract source is larger than 64 KB`);
         return { ...base, kind: "deploy", ...(code ? { code } : { preset }), args: args(s.args, `${L} constructor args`) };
       }
+      case "evm-write":
+      case "evm-read": {
+        // A plain address: "$<deploy>.address" is a GenLayer contract, not an EVM one.
+        const to = typeof s.contract === "string" ? s.contract.trim() : "";
+        if (!ADDRESS.test(to)) fail(`${L}: contract must be a 0x address on the GenLayer Testnet Chain`);
+        const method = typeof s.method === "string" ? s.method.trim() : "";
+        try {
+          evmFunction(method, s.kind === "evm-read");
+        } catch (e) {
+          fail(`${L}: ${(e as Error).message}`);
+        }
+        if (s.value !== undefined && s.value !== "" && sendsValue(s.value)) fail(`${L}: ${VALUE_REFUSED}`);
+        return { ...base, kind: s.kind, contract: to, method, args: args(s.args, `${L} args`) };
+      }
       default:
-        return fail(`${L}: kind must be write, deploy or read`);
+        return fail(`${L}: kind must be write, deploy, read, evm-write or evm-read`);
     }
   }) as Step[];
 }
@@ -145,6 +160,9 @@ export function validateJobInput(body: Record<string, unknown>): JobInput {
   if (!name) fail("name is required");
   const schedule = sched(body.schedule, "schedule");
   const steps = validateSteps(body.steps);
+  if (network !== "bradbury" && steps.some((x) => isEvmKind(x.kind))) {
+    fail("EVM steps run on the GenLayer Testnet Chain, under Bradbury: use the Bradbury network");
+  }
   return {
     name,
     network,

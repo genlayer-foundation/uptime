@@ -39,6 +39,33 @@ export function presetContracts(n: Network): PresetContracts {
 }
 
 const ZERO = "0x0000000000000000000000000000000000000000";
+
+/**
+ * ChainHeartbeat (contracts/evm/src/ChainHeartbeat.sol) on the GenLayer Testnet Chain: beats are
+ * filed under (sender, jobId), and targets.ts makes the job id this job's own.
+ */
+export const CHAIN_HEARTBEAT_CONTRACT = "0xa7BB49697291B179c1b25684Cb382FF273bFFFE5";
+/** The first ChainHeartbeat, keyed by sender only; retired, and blocked as a target (targets.ts). */
+export const CHAIN_HEARTBEAT_V1 = "0x20c5CF9873642fDd50944dd924bC3AbB21BBaF5d";
+export const CHAIN_HEARTBEAT_PRESET = "chain-heartbeat";
+
+/** The Testnet Chain Heartbeat's steps: a contract call, then read it back with the chain's state. */
+export function chainHeartbeatSteps(): Pick<Job, "steps" | "assertions"> {
+  return {
+    steps: [
+      { id: "beat", kind: "evm-write", contract: CHAIN_HEARTBEAT_CONTRACT, method: "beat(string,uint256)", args: ["{{job_id}}", "{{slot}}"] },
+      {
+        id: "check", kind: "evm-read", contract: CHAIN_HEARTBEAT_CONTRACT,
+        method: "beaten(address,string,uint256) returns (bool)", args: ["{{relayer}}", "{{job_id}}", "{{slot}}"],
+      },
+    ],
+    assertions: [
+      { step: "check", path: "value", op: "eq", expected: true },
+      { step: "check", path: "blockAgeSec", op: "lt", expected: 120 },
+      { step: "beat", path: "inclusionMs", op: "lt", expected: 10_000 },
+    ],
+  };
+}
 // Preset contracts file results under the CALLER (our relayer), keyed by run.
 const getRun = ["{{relayer}}", "{{job_id}}", "{{run_id}}"];
 
@@ -64,6 +91,31 @@ export function templates(network: Network, c: PresetContracts = presetContracts
       systemOnly: true,
       available: false,
       unavailableReason: "Run by the Foundation; its results are public",
+    },
+    {
+      preset: CHAIN_HEARTBEAT_PRESET,
+      title: "Testnet Chain Heartbeat",
+      description: "Check the GenLayer Testnet Chain, the EVM chain under Bradbury and Clarke: every 5 minutes, call a contract, read the result back, and check that new blocks keep coming and the call lands within 10 seconds.",
+      name: "Testnet Chain Heartbeat",
+      network: "bradbury",
+      schedule: { everyMinutes: 5 },
+      ...chainHeartbeatSteps(),
+      public: true,
+      ...(network === "bradbury" ? { available: true } : { available: false, unavailableReason: "EVM steps run on the GenLayer Testnet Chain, under Bradbury" }),
+    },
+    {
+      preset: "call-evm",
+      title: "Call an EVM contract",
+      description: "Call a function on any contract on the GenLayer Testnet Chain, yours included, then read a view and assert on it. Signatures are Solidity, e.g. transfer(address,uint256).",
+      name: "Call my EVM contract",
+      network: "bradbury",
+      schedule: { everyMinutes: 60 },
+      steps: [
+        { id: "call", kind: "evm-write", contract: ZERO, method: "update(uint256)", args: ["{{slot}}"] },
+        { id: "check", kind: "evm-read", contract: ZERO, method: "status() returns (uint256)", args: [] },
+      ],
+      assertions: [{ step: "check", path: "value", op: "exists" }],
+      ...(network === "bradbury" ? { available: true } : { available: false, unavailableReason: "EVM steps run on the GenLayer Testnet Chain, under Bradbury" }),
     },
     {
       preset: "check-url",

@@ -3,7 +3,8 @@
 import { useId } from "react";
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { Badge, Button, Field, Input, Segmented, Select, Textarea } from "@/components/ui";
-import type { Step } from "@/lib/jobs/types";
+import type { Network, Step } from "@/lib/jobs/types";
+import { isEvmKind } from "@/lib/jobs/evmAbi";
 import { DEPLOY_PRESETS, blankStep, stepErrors, type DraftStep } from "./draft";
 import { ScheduleInput } from "./ScheduleInput";
 
@@ -11,7 +12,18 @@ const KINDS: { value: Step["kind"]; label: string; help: string }[] = [
   { value: "write", label: "Write", help: "Call an Intelligent Contract method. A transaction: the Uptime relayer sends it and GenLayer validators reach consensus on it." },
   { value: "deploy", label: "Deploy", help: "Deploy an Intelligent Contract. Later steps can call it as $<id>.address." },
   { value: "read", label: "Read", help: "Read an Intelligent Contract view. No transaction, no fee." },
+  {
+    value: "evm-write",
+    label: "EVM call",
+    help: "Call a function on a contract on the GenLayer Testnet Chain (the EVM chain under Bradbury). A transaction from the Uptime relayer, no GEN sent; records the block, gas and time to its receipt.",
+  },
+  {
+    value: "evm-read",
+    label: "EVM read",
+    help: "Read a view on the GenLayer Testnet Chain. No transaction. Records value, plus the block, its age (blockAgeSec) and the base fee: assert on value or blockAgeSec.",
+  },
 ];
+const kindsFor = (network: Network) => (network === "bradbury" ? KINDS : KINDS.filter((k) => !isEvmKind(k.value)));
 
 function StepCard({
   d,
@@ -21,7 +33,9 @@ function StepCard({
   onChange,
   onRemove,
   onMove,
+  network,
 }: {
+  network: Network;
   d: DraftStep;
   idx: number;
   all: DraftStep[];
@@ -34,12 +48,13 @@ function StepCard({
   const errs = showErrors ? stepErrors(d, all) : {};
   const set = <K extends keyof DraftStep>(k: K, v: DraftStep[K]) => onChange({ ...d, [k]: v });
   const deploys = all.slice(0, idx).filter((s) => s.kind === "deploy");
+  const evm = isEvmKind(d.kind);
   const f = (name: string) => `${uid}-${name}`;
   return (
     <div className="grid gap-4 rounded-lg border border-border bg-surface p-4">
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-mono text-xs text-muted">#{idx + 1}</span>
-        <Segmented label="Step kind" value={d.kind} options={KINDS} onChange={(k) => set("kind", k)} />
+        <Segmented label="Step kind" value={d.kind} options={kindsFor(network)} onChange={(k) => set("kind", k)} />
         {d.ownSchedule && <Badge tone="purple">own schedule</Badge>}
         <span className="flex-1" />
         <Button size="sm" variant="ghost" onClick={() => onMove(-1)} disabled={idx === 0} aria-label="Move step up">
@@ -60,7 +75,12 @@ function StepCard({
         </Field>
         {d.kind !== "deploy" ? (
           <>
-            <Field label="Intelligent Contract" htmlFor={f("contract")} error={errs.contract} help={deploys.length ? `0x… or $${deploys[deploys.length - 1].id}.address` : "0x… address"}>
+            <Field
+              label={evm ? "Contract (GenLayer Testnet Chain)" : "Intelligent Contract"}
+              htmlFor={f("contract")}
+              error={errs.contract}
+              help={!evm && deploys.length ? `0x… or $${deploys[deploys.length - 1].id}.address` : "0x… address"}
+            >
               <Input
                 id={f("contract")}
                 aria-invalid={!!errs.contract}
@@ -76,8 +96,15 @@ function StepCard({
                 ))}
               </datalist>
             </Field>
-            <Field label="Method" htmlFor={f("method")} error={errs.method}>
-              <Input id={f("method")} aria-invalid={!!errs.method} className="font-mono" value={d.method} placeholder="check_url" onChange={(e) => set("method", e.target.value)} />
+            <Field label={evm ? "Function signature" : "Method"} htmlFor={f("method")} error={errs.method}>
+              <Input
+                id={f("method")}
+                aria-invalid={!!errs.method}
+                className="font-mono"
+                value={d.method}
+                placeholder={d.kind === "evm-read" ? "balanceOf(address) returns (uint256)" : evm ? "update(uint256)" : "check_url"}
+                onChange={(e) => set("method", e.target.value)}
+              />
             </Field>
           </>
         ) : (
@@ -134,7 +161,17 @@ function StepCard({
   );
 }
 
-export function StepsEditor({ steps, onChange, showErrors }: { steps: DraftStep[]; onChange: (s: DraftStep[]) => void; showErrors: boolean }) {
+export function StepsEditor({
+  steps,
+  onChange,
+  showErrors,
+  network,
+}: {
+  steps: DraftStep[];
+  onChange: (s: DraftStep[]) => void;
+  showErrors: boolean;
+  network: Network;
+}) {
   const update = (i: number, d: DraftStep) => onChange(steps.map((s, j) => (j === i ? d : s)));
   const move = (i: number, dir: -1 | 1) => {
     const next = [...steps];
@@ -152,6 +189,7 @@ export function StepsEditor({ steps, onChange, showErrors }: { steps: DraftStep[
         <StepCard
           key={d.uid}
           d={d}
+          network={network}
           idx={i}
           all={steps}
           showErrors={showErrors}
@@ -162,7 +200,7 @@ export function StepsEditor({ steps, onChange, showErrors }: { steps: DraftStep[
       ))}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted">Add step:</span>
-        {KINDS.map((k) => (
+        {kindsFor(network).map((k) => (
           <Button key={k.value} size="sm" variant="secondary" onClick={() => onChange([...steps, blankStep(k.value, steps)])}>
             + {k.label}
           </Button>

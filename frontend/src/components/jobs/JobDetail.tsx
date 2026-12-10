@@ -273,7 +273,9 @@ export function JobDetail({ id }: { id: string }) {
                       {s.schedule && <Badge tone="purple">{describeSchedule(s.schedule)}</Badge>}
                     </p>
                     <code className="break-all text-xs text-muted">
-                      {s.kind === "deploy"
+                      {s.kind === "evm-write" || s.kind === "evm-read"
+                        ? `${s.contract} ${s.method} (${JSON.stringify(s.args).slice(1, -1)})`
+                        : s.kind === "deploy"
                         ? `deploy ${s.preset ?? "(pasted source)"}(${JSON.stringify(s.args).slice(1, -1)})`
                         : `${s.contract}.${s.method}(${JSON.stringify(s.args).slice(1, -1)})${s.kind === "write" && s.value ? ` value ${s.value} GEN` : ""}`}
                     </code>

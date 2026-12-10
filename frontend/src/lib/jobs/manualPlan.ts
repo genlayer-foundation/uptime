@@ -7,6 +7,7 @@
 // benchmark), so a visitor's run there is the permissionless canary deploy.
 
 import { DEFAULT_BRADBURY_FEES } from "@/lib/genlayer/fees";
+import { isEvmKind, signs } from "./evmAbi";
 import { groupsOf } from "./spec";
 import type { Network, Schedule, Step } from "./types";
 
@@ -24,14 +25,16 @@ export function manualSteps(job: JobLike, heartbeat: boolean): Step[] {
 /** Why this job cannot be run by a visitor, or null. */
 export function manualBlocker(job: JobLike, heartbeat: boolean): string | null {
   const steps = manualSteps(job, heartbeat);
-  if (!steps.some((s) => s.kind !== "read")) return "This job has nothing to sign";
+  if (!steps.some(signs)) return "This job has nothing to sign";
+  // A visitor's run is checked against the GenLayer transaction it signed (lib/jobs/manual.ts).
+  if (steps.some((s) => isEvmKind(s.kind))) return "Jobs with EVM steps run on their schedule only";
   // The visitor's value would go to the contract: keep GEN transfers owner-only.
   if (steps.some((s) => s.kind === "write" && s.value && s.value !== "0")) return "This job sends GEN to a contract";
   return null;
 }
 
 export const signableCount = (job: JobLike, heartbeat: boolean) =>
-  manualSteps(job, heartbeat).filter((s) => s.kind !== "read").length;
+  manualSteps(job, heartbeat).filter(signs).length;
 
 /**
  * Rough Bradbury deposit per transaction at the default fee distribution: the

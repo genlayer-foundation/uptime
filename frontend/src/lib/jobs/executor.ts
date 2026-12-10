@@ -10,6 +10,7 @@
 
 import { formatEther } from "viem";
 import type { ChainClient, ChainTx } from "./chain";
+import type { EvmBlock, EvmClient, EvmReceipt } from "./evm";
 import { runGate, type GateDeps } from "./gate";
 import { toJob, type JobRow, type RunRow, type StepRunRow } from "./internal";
 import { newId, poolIdFor } from "./ids";
@@ -17,6 +18,7 @@ import { dueSlot, initialSchedule, toSpec } from "./schedule";
 import type { Repo } from "./repo";
 import { MANUAL_GROUP } from "./manualPlan";
 import { callRefusal } from "./targets";
+import { CHAIN_HEARTBEAT_PRESET, chainHeartbeatSteps } from "./presets";
 import {
   consensusOutcome, expand, groupsOf, jsonSafe, MissingDeploy, OK_STATUSES, runPass, sendsValue, settledStatus, stepStatus,
   toCalldata, VALUE_REFUSED, type Group,
@@ -24,6 +26,10 @@ import {
 import type { Job, Network, Run, Step, StepRun } from "./types";
 
 export const RUN_TIMEOUT_SEC = 6 * 3600;
+/** How long dispatch waits for an EVM call's receipt before leaving it to reconcile. */
+export const EVM_RECEIPT_WAIT_MS = 15_000;
+/** An EVM call with no receipt after this long is a TIMEOUT (dropped, or never mined). */
+export const EVM_TIMEOUT_SEC = 30 * 60;
 const HEARTBEAT = "heartbeat";
 
 export interface ExecutorDeps {
@@ -31,6 +37,8 @@ export interface ExecutorDeps {
   gate: GateDeps;
   clientFor: (n: Network) => ChainClient;
   relayerFor: (n: Network) => string;
+  /** EVM steps (GenLayer Testnet Chain), signed by the Bradbury relayer. Absent = EVM steps error. */
+  evm?: () => EvmClient;
   nowSec: () => number;
   // Deploy presets per network, by name (deploy steps with `preset` instead of
   // `code`). Each network gets the build for its GenVM (contracts/build/<target>/).
@@ -173,6 +181,33 @@ async function runDecided(deps: ExecutorDeps, job: JobRow, runId: string) {
   }
 }
 
+const gweiOf = (wei: bigint | null | undefined) => (wei == null ? undefined : Number(wei) / 1e9);
+
+function evmReadResult(value: unknown, block: EvmBlock, nowSec: number) {
+  return {
+    value: jsonSafe(value),
+    block: Number(block.number),
+    blockAgeSec: Math.max(0, nowSec - Number(block.timestamp)),
+    ...(block.baseFeePerGas != null ? { baseFeeGwei: gweiOf(block.baseFeePerGas) } : {}),
+  };
+}
+
+/** Fill an EVM call's step run from its receipt. */
+export function measureEvm(sr: StepRunRow, r: EvmReceipt, extra: { inclusionMs?: number; baseFeePerGas?: bigint | null }, nowSec: number) {
+  sr.status = r.status === "success" ? "ACCEPTED" : "ERROR";
+  if (r.status !== "success") sr.error = "the call reverted";
+  sr.resolvedAt = nowSec;
+  sr.gasWei = (r.gasUsed * r.effectiveGasPrice).toString();
+  if (extra.inclusionMs !== undefined) sr.timeToAcceptedMs = extra.inclusionMs;
+  sr.result = {
+    block: Number(r.blockNumber),
+    gasUsed: Number(r.gasUsed),
+    gasPriceGwei: gweiOf(r.effectiveGasPrice),
+    ...(extra.baseFeePerGas != null ? { baseFeeGwei: gweiOf(extra.baseFeePerGas) } : {}),
+    ...(extra.inclusionMs !== undefined ? { inclusionMs: extra.inclusionMs } : {}),
+  };
+}
+
 // Execute the run's steps from its cursor until one has to wait on consensus.
 export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run: RunRow): Promise<void> {
   const client = deps.clientFor(job.network);
@@ -192,6 +227,21 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
       Object.assign(sr, { status: "ERROR", error: errMsg(e), resolvedAt: now() });
       if (!(e instanceof MissingDeploy)) sr.error = `bad arguments: ${sr.error}`;
       return saveAndFinish(deps, job, run, sr);
+    }
+
+    if (step.kind === "evm-read") {
+      const t = Date.now();
+      try {
+        if (!deps.evm) throw new Error("EVM steps are not configured on this server");
+        const { value, block } = await deps.evm().read({ address: call.address!, method: step.method, args: call.args });
+        Object.assign(sr, { status: "ACCEPTED", result: evmReadResult(value, block, now()), timeToAcceptedMs: Date.now() - t, resolvedAt: now() });
+      } catch (e) {
+        Object.assign(sr, { status: "ERROR", error: errMsg(e), resolvedAt: now() });
+        return saveAndFinish(deps, job, run, sr);
+      }
+      await deps.repo.saveStepRun(run.id, sr);
+      run.steps.push(sr);
+      continue;
     }
 
     if (step.kind === "read") {
@@ -220,6 +270,36 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
     if (refused) {
       Object.assign(sr, { status: "ERROR", error: `refused: ${refused}`, resolvedAt: now() });
       return saveAndFinish(deps, job, run, sr);
+    }
+
+    if (step.kind === "evm-write") {
+      if (!deps.evm) {
+        Object.assign(sr, { status: "ERROR", error: "EVM steps are not configured on this server", resolvedAt: now() });
+        return saveAndFinish(deps, job, run, sr);
+      }
+      const evm = deps.evm();
+      let sent: Awaited<ReturnType<EvmClient["send"]>>;
+      try {
+        sent = await evm.send({ address: call.address!, method: step.method, args: call.args });
+      } catch (e) {
+        Object.assign(sr, { status: "SUBMIT_FAILED", error: errMsg(e), resolvedAt: now() });
+        return saveAndFinish(deps, job, run, sr);
+      }
+      sr.txHash = sent.hash;
+      const t = Date.now();
+      const receipt = await evm.receipt(sent.hash, EVM_RECEIPT_WAIT_MS).catch(() => null);
+      if (!receipt) {
+        // Not mined yet: reconcile reads the receipt and carries on from here.
+        sr.result = sent.baseFeePerGas != null ? { baseFeeGwei: gweiOf(sent.baseFeePerGas) } : undefined;
+        await deps.repo.saveStepRun(run.id, sr);
+        await deps.repo.updateRun(run.id, { cursor: i });
+        return;
+      }
+      measureEvm(sr, receipt, { inclusionMs: Date.now() - t, baseFeePerGas: sent.baseFeePerGas }, now());
+      if (sr.status !== "ACCEPTED") return saveAndFinish(deps, job, run, sr);
+      await deps.repo.saveStepRun(run.id, sr);
+      run.steps.push(sr);
+      continue;
     }
 
     try {
@@ -350,6 +430,29 @@ export async function reconcile(deps: ExecutorDeps, limit = 200): Promise<Reconc
 
     for (const sr of run.steps.filter((s) => s.status === "PENDING")) {
       rep.checked++;
+      if (sr.kind === "evm-write") {
+        let r: EvmReceipt | null = null;
+        let readErr: string | undefined;
+        try {
+          r = deps.evm ? await deps.evm().receipt(sr.txHash as `0x${string}`, 0) : null;
+        } catch (e) {
+          readErr = errMsg(e);
+        }
+        if (r) {
+          const baseFee = (sr.result as { baseFeeGwei?: number } | undefined)?.baseFeeGwei;
+          measureEvm(sr, r, { baseFeePerGas: baseFee == null ? null : BigInt(Math.round(baseFee * 1e9)) }, deps.nowSec());
+        } else if (deps.nowSec() - (sr.submittedAt ?? run.startedAt) > EVM_TIMEOUT_SEC) {
+          Object.assign(sr, { status: "TIMEOUT", error: readErr ?? `no receipt after ${EVM_TIMEOUT_SEC / 60} min`, resolvedAt: deps.nowSec() });
+        } else {
+          rep.pending++;
+          continue;
+        }
+        rep.decided++;
+        progressed = true;
+        await repo.saveStepRun(run.id, sr);
+        if (!OK_STATUSES.has(sr.status) || sr.error) failed = sr;
+        continue;
+      }
       let tx: ChainTx | undefined;
       let readErr: string | undefined;
       try {
@@ -518,6 +621,33 @@ export async function ensureHeartbeatJob(
     poolId: poolIdFor(id),
     // The top of the hour, like the Heartbeat always ticked.
     schedules: [initialSchedule(toSpec("job", schedule), nowSec, 3600)],
+  });
+}
+
+/**
+ * The Foundation's Testnet Chain Heartbeat: an ordinary job from the public "chain-heartbeat"
+ * template (lib/jobs/presets.ts), owned by the Bradbury scheduler wallet and shown in public.
+ * Created once; runs through the generic executor like anyone's copy of it.
+ */
+export async function ensureChainHeartbeatJob(repo: Repo, owner: string | null, nowSec: number): Promise<JobRow | null> {
+  if (!owner) return null;
+  const found = await repo.findSystemJob("bradbury", CHAIN_HEARTBEAT_PRESET);
+  if (found) return found;
+  const schedule = { everyMinutes: 5 };
+  const id = newId();
+  return repo.createJob({
+    id,
+    owner: owner.toLowerCase(),
+    name: "Testnet Chain Heartbeat",
+    network: "bradbury",
+    preset: CHAIN_HEARTBEAT_PRESET,
+    schedule,
+    ...chainHeartbeatSteps(),
+    state: "active",
+    system: true,
+    public: true,
+    poolId: poolIdFor(id),
+    schedules: [initialSchedule(toSpec("job", schedule), nowSec, 300)],
   });
 }
 

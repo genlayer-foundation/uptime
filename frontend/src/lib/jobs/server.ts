@@ -8,6 +8,7 @@ import { runTick } from "@/lib/heartbeat/runner";
 import { studioAllowlist } from "./allowlist";
 import { getSession, requestHost, sessionSecret, type Session } from "./auth/session";
 import { genlayerClient, readerClient, relayerAddress, type ChainClient } from "./chain";
+import { evmClient, type EvmClient } from "./evm";
 import { feesFor } from "@/lib/genlayer/fees";
 import type { ManualDeps } from "./manual";
 import type { WireFees } from "./manualPlan";
@@ -33,6 +34,7 @@ export async function serviceDeps(): Promise<ServiceDeps> {
 export async function executorDeps(): Promise<ExecutorDeps> {
   ensureMailerWired();
   const clients = new Map<Network, ChainClient>();
+  let evm: EvmClient | null = null;
   return {
     ...(await serviceDeps()),
     clientFor: (n) => {
@@ -40,6 +42,7 @@ export async function executorDeps(): Promise<ExecutorDeps> {
       return clients.get(n)!;
     },
     relayerFor: (n) => relayerAddress(n) ?? "0x0000000000000000000000000000000000000000",
+    evm: () => (evm ??= evmClient()),
     deployPresets: DEPLOY_PRESETS,
     heartbeatTick: async () => {
       const recs = await runTick();

@@ -7,6 +7,7 @@
 // all live behind "Advanced".
 
 import Link from "next/link";
+import { isReadKind } from "@/lib/jobs/evmAbi";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 import { ArrowLeft } from "lucide-react";
@@ -179,7 +180,9 @@ export function JobWizard() {
     if (d.steps.length === 0) d.steps = [blankStep("write", [])];
     // "Call a contract" starts as just the call; a follow-up read and rules live in Advanced.
     if (t?.id === "call") d = { ...d, steps: d.steps.filter((s) => s.kind === "write").slice(0, 1), assertions: [] };
-    d.schedule = { everyMinutes: 60 };
+    if (t?.id === "evm-call") d = { ...d, steps: d.steps.filter((s) => s.kind === "evm-write").slice(0, 1), assertions: [] };
+    // The chain check runs every 5 minutes, like its template; everything else starts hourly.
+    d.schedule = { everyMinutes: t?.id === "chain" ? 5 : 60 };
     setTask(t?.id ?? null);
     setDraft(d);
     setNameTouched(false);
@@ -304,7 +307,7 @@ export function JobWizard() {
   }
 
   const rpd = draft ? runsPerDay(draft.schedule) : null;
-  const txSteps = draft?.steps.filter((s) => s.kind !== "read").length ?? 0;
+  const txSteps = draft?.steps.filter((s) => !isReadKind(s.kind)).length ?? 0;
   const funded = draft?.network === "bradbury" && !!poolAddr;
   const screens: { id: Screen; label: string }[] = [
     { id: "task", label: "What to check" },
@@ -449,7 +452,7 @@ export function JobWizard() {
                 </div>
                 <div className="grid gap-3">
                   <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Actions</h3>
-                  <StepsEditor steps={draft.steps} onChange={(steps) => set({ steps })} showErrors={showErrors} />
+                  <StepsEditor steps={draft.steps} network={draft.network} onChange={(steps) => set({ steps })} showErrors={showErrors} />
                 </div>
                 <div className="grid gap-3">
                   <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Rules</h3>
@@ -633,6 +636,52 @@ function PlainFields({ task, draft, onChange, sender }: { task: TaskId | null; d
               <Input id={f("exp")} value={expectedAnswer(draft)} placeholder="yes" onChange={(e) => onChange(withExpectedAnswer(draft, e.target.value, uid))} />
             </Field>
           </div>
+        </div>
+      );
+    case "chain":
+      return (
+        <p className="text-sm text-muted">
+          Nothing to fill in. Each run calls <code className="text-foreground">beat</code> on our ChainHeartbeat contract with this job&apos;s
+          id, reads it back in the same run, and records the block, its age, the base fee, gas and the time to the receipt.
+          {sender ? (
+            <>
+              {" "}
+              Sent from <code className="break-all text-foreground">{sender}</code>.
+            </>
+          ) : null}
+        </p>
+      );
+    case "evm-call":
+      return (
+        <div className="grid gap-4">
+          <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+            <Field label="Contract address" htmlFor={f("addr")} help="On the GenLayer Testnet Chain">
+              <Input
+                id={f("addr")}
+                className="font-mono"
+                value={/^0x0{40}$/.test(step.contract) ? "" : step.contract}
+                placeholder="0x…"
+                onChange={(e) => onChange(withStep(draft, step.id, { contract: e.target.value.trim() }))}
+              />
+            </Field>
+            <Field label="Function" htmlFor={f("m")} help="Solidity signature">
+              <Input id={f("m")} className="font-mono" value={step.method} placeholder="update(uint256)" onChange={(e) => onChange(withStep(draft, step.id, { method: e.target.value.trim() }))} />
+            </Field>
+          </div>
+          <Field label="Inputs (optional)" htmlFor={f("in")} help="One per line, in order. {{slot}} is the run's time in unix seconds.">
+            <Textarea
+              id={f("in")}
+              rows={2}
+              className="font-mono"
+              value={argsToLines(a)}
+              onChange={(e) => onChange(withStep(draft, step.id, { argsText: JSON.stringify(linesToArgs(e.target.value)) }))}
+            />
+          </Field>
+          {sender && (
+            <p className="text-xs text-muted">
+              Sent from <code className="break-all text-foreground">{sender}</code>, with no GEN attached. Allow it if your function checks the caller.
+            </p>
+          )}
         </div>
       );
     case "call":

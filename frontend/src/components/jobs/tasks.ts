@@ -4,7 +4,7 @@
 // /api/presets); test/tasks.test.ts fails if a task names a template that
 // does not exist. The Heartbeat template is the Foundation's and is not a task.
 
-export type TaskId = "website" | "api" | "ai" | "call" | "deploy" | "deploy-call";
+export type TaskId = "website" | "api" | "ai" | "call" | "deploy" | "deploy-call" | "chain" | "evm-call";
 
 export interface Task {
   id: TaskId;
@@ -23,6 +23,8 @@ export const TASKS: Task[] = [
   { id: "call", preset: "call-contract", title: "Call a contract", line: "Call your contract on a schedule." },
   { id: "deploy", preset: "deploy-contract", title: "Deploy a contract", line: "Deploy on a schedule." },
   { id: "deploy-call", preset: "deploy-then-call", title: "Deploy, then call", line: "Deploy, then call the new copy." },
+  { id: "chain", preset: "chain-heartbeat", title: "Check the chain", line: "The EVM chain under Bradbury: blocks, a call, a read." },
+  { id: "evm-call", preset: "call-evm", title: "Call an EVM contract", line: "Any Solidity contract on the testnet chain." },
 ];
 
 export function taskById(id: string | null | undefined): Task | undefined {

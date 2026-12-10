@@ -9,36 +9,37 @@ contract ChainHeartbeatTest is Test {
     address a = address(0xA11CE);
     address b = address(0xB0B);
 
-    event Beat(address indexed sender, uint256 indexed slot, uint256 count);
+    event Beat(address indexed sender, string jobId, uint256 indexed slot, uint256 count);
 
     function setUp() public {
         hb = new ChainHeartbeat();
     }
 
-    function test_beatRecordsSlotAndCountPerSender() public {
+    function test_beatIsReadBackForItsSenderJobAndSlot() public {
         vm.expectEmit(true, true, false, true, address(hb));
-        emit Beat(a, 7, 1);
+        emit Beat(a, "job1", 7, 1);
         vm.prank(a);
-        hb.beat(7);
-        vm.prank(a);
-        hb.beat(9);
-        assertEq(hb.lastSlot(a), 9);
-        assertEq(hb.beats(a), 2);
+        hb.beat("job1", 7);
+        assertTrue(hb.beaten(a, "job1", 7));
+        assertFalse(hb.beaten(a, "job1", 8));
+        assertEq(hb.beats(a, "job1"), 1);
     }
 
-    function test_otherSendersCannotTouchMySlot() public {
+    function test_jobsAndSendersAreSeparate() public {
         vm.prank(a);
-        hb.beat(5);
+        hb.beat("job1", 7);
+        assertFalse(hb.beaten(a, "job2", 7), "another job of the same sender");
+        assertFalse(hb.beaten(b, "job1", 7), "the same job id from another sender");
         vm.prank(b);
-        hb.beat(123);
-        assertEq(hb.lastSlot(a), 5);
-        assertEq(hb.beats(a), 1);
-        assertEq(hb.lastSlot(b), 123);
+        hb.beat("job1", 9);
+        assertEq(hb.beats(a, "job1"), 1);
+        assertEq(hb.beats(b, "job1"), 1);
     }
 
-    function testFuzz_beat(uint256 slot) public {
+    function test_holdsNoFunds() public {
+        vm.deal(a, 1 ether);
         vm.prank(a);
-        hb.beat(slot);
-        assertEq(hb.lastSlot(a), slot);
+        (bool ok,) = address(hb).call{ value: 1 }("");
+        assertFalse(ok);
     }
 }

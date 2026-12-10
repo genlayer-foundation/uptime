@@ -19,6 +19,8 @@ const SHAPE: Record<TaskId, { kind: DraftStep["kind"]; method?: string; minArgs:
   call: { kind: "write", minArgs: 0 },
   deploy: { kind: "deploy", minArgs: 0 },
   "deploy-call": { kind: "deploy", minArgs: 0 },
+  chain: { kind: "evm-write", method: "beat(string,uint256)", minArgs: 2 },
+  "evm-call": { kind: "evm-write", minArgs: 0 },
 };
 
 export function mainStep(task: TaskId, d: Draft): DraftStep | null {
@@ -175,6 +177,11 @@ export function passesWhen(task: TaskId | null, d: Draft): string {
         break;
       case "deploy":
         return "Passes when validators accept the deploy and the new contract has an address.";
+      case "chain":
+        return "Passes when the call lands within 10 seconds, reads back, and the chain's latest block is under 2 minutes old.";
+      case "evm-call":
+        if (d.assertions.length === 0) return "Passes when the call is mined without reverting.";
+        break;
       default:
         break;
     }

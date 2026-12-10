@@ -3,6 +3,7 @@
 
 import type { Assertion, Network, Schedule, Step } from "@/lib/jobs/types";
 import type { NewJob } from "@/lib/jobs/client";
+import { evmFunction, isEvmKind } from "@/lib/jobs/evmAbi";
 import { scheduleError } from "./schedule";
 
 export type DraftStep = {
@@ -44,7 +45,7 @@ export const DEPLOY_PRESETS = [
 ];
 
 export function blankStep(kind: Step["kind"], existing: DraftStep[]): DraftStep {
-  const base = kind === "deploy" ? "deploy" : kind === "read" ? "read" : "call";
+  const base = kind === "deploy" ? "deploy" : kind === "read" || kind === "evm-read" ? "read" : "call";
   let id = base;
   for (let i = 2; existing.some((s) => s.id === id); i++) id = `${base}${i}`;
   return {
@@ -115,7 +116,14 @@ export function stepErrors(d: DraftStep, all: DraftStep[]): Partial<Record<"id" 
   const e: ReturnType<typeof stepErrors> = {};
   if (!/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(d.id)) e.id = "Letters, digits, - and _, starting with a letter.";
   else if (all.filter((s) => s.id === d.id).length > 1) e.id = "Step ids must be unique.";
-  if (d.kind !== "deploy") {
+  if (isEvmKind(d.kind)) {
+    if (!ADDR.test(d.contract.trim())) e.contract = "A 0x address on the GenLayer Testnet Chain";
+    try {
+      evmFunction(d.method, d.kind === "evm-read");
+    } catch (x) {
+      e.method = (x as Error).message;
+    }
+  } else if (d.kind !== "deploy") {
     const ref = d.contract.match(REF);
     if (ref) {
       const target = all.find((s) => s.id === ref[1]);
@@ -141,7 +149,9 @@ export function toStep(d: DraftStep): Step {
   if (d.kind === "deploy") {
     return { kind: "deploy", id: d.id, args, ...(d.deploySource === "code" ? { code: d.code } : { preset: d.preset }), ...(schedule ? { schedule } : {}) };
   }
-  if (d.kind === "read") return { kind: "read", id: d.id, contract: d.contract.trim(), method: d.method.trim(), args, ...(schedule ? { schedule } : {}) };
+  if (d.kind === "read" || isEvmKind(d.kind)) {
+    return { kind: d.kind, id: d.id, contract: d.contract.trim(), method: d.method.trim(), args, ...(schedule ? { schedule } : {}) };
+  }
   return {
     kind: "write",
     id: d.id,

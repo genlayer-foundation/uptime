@@ -6,6 +6,7 @@
 // job's owner wallet; a mismatch is fatal for the job.
 
 import { decodeEventLog, type Log } from "viem";
+import { signs } from "../evmAbi";
 import { isStudioAllowed, studioAllowlist } from "../allowlist";
 import type { FundingCheck } from "../gate";
 import type { JobRow } from "../internal";
@@ -57,7 +58,7 @@ export async function evmPoolReader(): Promise<PoolReader | null> {
   };
 }
 
-const txSteps = (j: JobRow) => j.steps.filter((s) => s.kind !== "read").length;
+const txSteps = (j: JobRow) => j.steps.filter(signs).length;
 
 // A per-run cap of 0 means "no cap", on-chain (maxPerCharge) and off-chain alike.
 function minCap(...caps: (bigint | null | undefined)[]): bigint | null {
