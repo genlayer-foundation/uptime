@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { ButtonLink, CardGrid, EmptyRow, EmptyState, PageContainer, PageHeader, Section, Stat, StatusDot, TBody, THead, Table, Td, Th, Tr, type Tone } from "@/components/ui";
-import { HeartbeatExampleCard } from "@/components/marketing/HeartbeatExampleCard";
 import { jobsApi } from "@/lib/jobs/client";
 import type { Job, Run } from "@/lib/jobs/types";
 import { jobPhase, PHASE } from "@/lib/jobs/display";
@@ -113,7 +112,19 @@ export function JobsList() {
   const { me, loading } = useSession();
   const signedIn = !!me?.wallet;
   const mine = useJobs("mine", signedIn);
-  const pub = useJobs("public", !loading && !signedIn);
+  // Public jobs (the Foundation's examples, and any job its owner shared) are listed for everyone.
+  const pub = useJobs("public", !loading);
+  const publicSection = (
+    <Section title="Public jobs" subtitle="Jobs their owners chose to share, including Uptime's own checks.">
+      {pub.error ? (
+        <ErrorAlert error={pub.error} />
+      ) : !pub.rows ? (
+        <Loading />
+      ) : (
+        <JobsTable rows={pub.rows.filter((r) => r.job.owner.toLowerCase() !== me?.wallet?.toLowerCase())} />
+      )}
+    </Section>
+  );
 
   const all = mine.rows ?? [];
   const active = all.filter((r) => !r.job.paused).length;
@@ -146,9 +157,7 @@ export function JobsList() {
       ) : !signedIn ? (
         <div className="grid gap-10">
           <SignInGate what="see and create your jobs" />
-          <Section title="Public jobs" subtitle="Jobs their owners chose to share.">
-            {pub.error ? <ErrorAlert error={pub.error} /> : !pub.rows ? <Loading /> : <JobsTable rows={pub.rows} />}
-          </Section>
+          {publicSection}
         </div>
       ) : mine.error ? (
         <ErrorAlert error={mine.error} />
@@ -167,9 +176,7 @@ export function JobsList() {
             This wallet has no jobs yet. A job calls, deploys or reads an Intelligent Contract on GenLayer on the schedule
             you set, and records every run here.
           </EmptyState>
-          <Section title="Example job" subtitle="Run by Uptime itself, with every result in public.">
-            <HeartbeatExampleCard />
-          </Section>
+          {publicSection}
         </div>
       ) : (
         <div className="grid gap-8">
@@ -179,6 +186,7 @@ export function JobsList() {
             <Stat label="Pass rate 24h" value={pct(overall)} sub={`${last24.length} runs`} empty={overall == null} />
           </CardGrid>
           <JobsTable rows={mine.rows} />
+          {publicSection}
         </div>
       )}
     </PageContainer>
