@@ -1,5 +1,6 @@
 // In-memory Repo for unit tests: same contract as PgRepo, no database.
 import type { JobRow, NewJob, RunRow, StepRunRow } from "@/lib/jobs/internal";
+import { countDays } from "@/lib/jobs/calendar";
 import {
   MAX_CHARGE_ATTEMPTS,
   type ChargeLine,
@@ -138,6 +139,13 @@ export class MemoryRepo implements Repo {
   }
   async runningRuns(limit: number) {
     return this.runs.filter((r) => r.state === "RUNNING").slice(0, limit).map((r) => this.clone(r));
+  }
+  async dailyRuns(jobId: string, sinceSec: number) {
+    return countDays(
+      this.runs
+        .filter((r) => r.jobId === jobId && r.group !== "manual" && r.scheduledFor >= sinceSec)
+        .map((r) => ({ startedAtMs: r.scheduledFor * 1000, pass: r.state === "DONE" ? r.pass : null, skipped: r.state === "SKIPPED" }))
+    );
   }
   async listRuns(jobId: string, limit: number) {
     return this.runs

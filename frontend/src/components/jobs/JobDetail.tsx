@@ -15,6 +15,8 @@ import { describeAssertion, evaluate } from "./assert";
 import { dateTime, download, pct, passRate, runLatencyMs, runsSince, seconds, shortHex, timeAgo, timeUntil } from "./format";
 import { describeSchedule, nextRun } from "./schedule";
 import { RunCharts } from "./RunCharts";
+import { RunCalendar } from "./RunCalendar";
+import type { DayCount } from "@/lib/jobs/calendar";
 import { PoolPanel } from "./PoolPanel";
 import { RunNow } from "./RunNow";
 import { Backers } from "./Backers";
@@ -45,12 +47,18 @@ export function JobDetail({ id }: { id: string }) {
   const [now, setNow] = useState(() => Date.now());
   // Never-started Bradbury job: can its pool already cover a run? (Draft vs Ready)
   const [funded, setFunded] = useState<boolean | null>(null);
+  // The calendar's per-day counts (12 months, from the database; the runs list covers far less).
+  const [calendar, setCalendar] = useState<{ days: DayCount[] | null; error: string | null }>({ days: null, error: null });
 
   const load = useCallback(async () => {
     try {
       const [j, r] = await Promise.all([jobsApi.getJob(id), jobsApi.listRuns(id, 2000)]);
       setJob(j);
       setRuns(r);
+      jobsApi
+        .listDays(id)
+        .then((days) => setCalendar({ days, error: null }))
+        .catch(() => setCalendar((c) => ({ days: c.days, error: c.days ? null : "Daily history is unavailable right now" })));
       if (j.state === "draft" && j.poolId) {
         const p = await readPool(j.poolId).catch(() => null);
         setFunded(!!p && !p.paused && p.owner.toLowerCase() === j.owner.toLowerCase() && p.availableToSchedulerWei > BigInt(0));
@@ -235,6 +243,7 @@ export function JobDetail({ id }: { id: string }) {
             <Stat label="Time to accepted p50" value={seconds(p50)} sub="slowest step per run" empty={p50 == null} />
             <Stat label="Next run" value={notRunning ?? (next ? timeUntil(next, now) : "—")} sub={next ? dateTime(next) : undefined} empty={!next} />
           </CardGrid>
+          <RunCalendar days={calendar.days} loading={!calendar.days && !calendar.error} error={calendar.error} />
           <RunCharts runs={windowRuns} />
         </div>
 

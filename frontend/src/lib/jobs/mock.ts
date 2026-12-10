@@ -11,6 +11,7 @@
 // unless the flag is set at build time.
 
 import type { Assertion, Job, Run, Step, StepRun } from "./types";
+import { countDays } from "./calendar";
 import type { Preset, PresetsResponse, RunRow } from "./client";
 import { evaluate } from "@/components/jobs/assert";
 import { firingsBetween } from "@/components/jobs/schedule";
@@ -549,6 +550,12 @@ export async function mockFetch(input: string, init: RequestInit = {}): Promise<
       job.paused = p[2] === "pause";
       save();
       return json(200, { job });
+    }
+    if (p[2] === "days" && method === "GET") {
+      const days = countDays(
+        runsFor(job, 2000).map((r) => ({ startedAtMs: Date.parse(r.startedAt), pass: r.pass, skipped: r.skipped !== undefined }))
+      );
+      return json(200, { days });
     }
     if (p[2] === "runs" && method === "GET") {
       const limit = Math.min(Number(url.searchParams.get("limit") ?? 200) || 200, 2000);

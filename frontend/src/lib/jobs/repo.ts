@@ -3,6 +3,7 @@
 // this boundary; the SQL stores timestamptz.
 
 import type { Pool, PoolClient } from "pg";
+import type { DayCount } from "./calendar";
 import { getPool } from "./db";
 import type { JobRow, JobState, NewJob, RunRow, RunState, StepRunRow } from "./internal";
 import type { ScheduleRow } from "./schedule";
@@ -100,6 +101,8 @@ export interface Repo {
   lastDeployAddress(jobId: string, stepId: string): Promise<string | null>;
   // Finished runs in a row (newest first) with pass === false.
   consecutiveFailures(jobId: string): Promise<number>;
+  /** Scheduled runs per UTC day since `sinceSec` (manual runs excluded), oldest first. */
+  dailyRuns(jobId: string, sinceSec: number): Promise<DayCount[]>;
 
   // Decided Bradbury step runs not yet charged: every one with gas, plus (when
   // `feeLines`) each run's first transaction step even without gas, flagged
@@ -469,6 +472,21 @@ export class PgRepo implements Repo {
       [jobId, stepId]
     );
     return (r.rows[0]?.address as string | undefined) ?? null;
+  }
+
+  async dailyRuns(jobId: string, sinceSec: number) {
+    const r = await this.pool.query(
+      `SELECT to_char(scheduled_for AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+              count(*) FILTER (WHERE state = 'DONE' AND pass) AS passed,
+              count(*) FILTER (WHERE state = 'DONE' AND pass = false) AS failed,
+              count(*) FILTER (WHERE state = 'SKIPPED') AS skipped
+         FROM runs WHERE job_id = $1 AND scheduled_for >= to_timestamp($2) AND grp <> 'manual'
+        GROUP BY 1 ORDER BY 1`,
+      [jobId, sinceSec]
+    );
+    return r.rows
+      .map((x) => ({ day: x.day as string, passed: Number(x.passed), failed: Number(x.failed), skipped: Number(x.skipped) }))
+      .filter((x) => x.passed + x.failed + x.skipped > 0);
   }
 
   async consecutiveFailures(jobId: string) {

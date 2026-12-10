@@ -11,6 +11,7 @@
 // tolerantly: a list may come back bare (`Job[]`) or wrapped (`{ jobs }`).
 
 import type { Assertion, Job, Network, Run, Schedule, Step } from "./types";
+import type { DayCount } from "./calendar";
 
 export const JOBS_MOCK = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_JOBS_MOCK === "1";
 
@@ -170,6 +171,8 @@ export const jobsApi = {
   },
   listRuns: async (id: string, limit = 200) =>
     unwrap<Run[]>(await call("GET", jobsApi.runsUrl(id, { limit, format: "json" })), "runs"),
+  listDays: async (id: string, days = 365) =>
+    unwrap<DayCount[]>(await call("GET", `/api/jobs/${enc(id)}/days?days=${days}`), "days"),
   listRunRows: async (id: string, limit = 1000) =>
     unwrap<RunRow[]>(await call("GET", jobsApi.runsUrl(id, { limit, format: "rows" })), "rows"),
 

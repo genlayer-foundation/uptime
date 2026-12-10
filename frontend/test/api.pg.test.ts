@@ -163,7 +163,7 @@ describe.skipIf(!url)("API against Postgres", () => {
     const jobs = await import("@/app/api/jobs/route");
     const p = await (await presets.GET(new Request(`${BASE}/api/presets?network=studio`))).json();
     expect(p.presets.map((x: { id: string }) => x.id)).toEqual(
-      ["heartbeat", "check-url", "check-api", "ask", "call-contract", "deploy-contract", "deploy-then-call"]
+      ["heartbeat", "chain-heartbeat", "call-evm", "check-url", "check-api", "ask", "call-contract", "deploy-contract", "deploy-then-call"]
     );
     expect((await (await jobs.GET(new Request(`${BASE}/api/jobs?public=1`))).json()).jobs).toEqual([]);
   });
@@ -199,6 +199,46 @@ describe.skipIf(!url)("API against Postgres", () => {
     expect(await repo.consecutiveFailures(id)).toBe(0);
     expect((await repo.getRun(first!.id))!.meta).toEqual({ manual: true, runner: C1, total: 1 });
     await getPool().query("DELETE FROM jobs WHERE id = $1", [id]);
+  });
+
+  it("the calendar: scheduled runs per UTC day, public jobs to anyone, private ones to the owner only", async () => {
+    const { PgRepo } = await import("@/lib/jobs/repo");
+    const { getPool } = await import("@/lib/jobs/db");
+    const { newId, poolIdFor } = await import("@/lib/jobs/ids");
+    const daysRoute = await import("@/app/api/jobs/[id]/days/route");
+    const repo = new PgRepo(getPool());
+    const now = Math.floor(Date.now() / 1000);
+    const today = Math.floor(now / 86_400) * 86_400;
+    const id = newId();
+    await repo.createJob({
+      id, owner: account.address.toLowerCase(), name: "cal", network: "bradbury", preset: null,
+      schedule: { everyMinutes: 5 }, steps: [{ id: "w", kind: "write", contract: C1, method: "ping", args: [] }],
+      assertions: [], state: "active", public: false, poolId: poolIdFor(id),
+      schedules: [{ action: "job", intervalSec: 300, cron: null, anchorAt: now, nextDueAt: now + 300, lastSlotAt: null }],
+    });
+    const run = async (t: number, state: "DONE" | "SKIPPED" | "RUNNING", pass: boolean | null, group = "job") => {
+      const r = await repo.createRun({ id: newId(), jobId: id, group, scheduledFor: t, state });
+      if (state === "DONE") await repo.updateRun(r!.id, { state: "DONE", pass });
+    };
+    await run(today - 86_400 + 60, "DONE", true); // yesterday
+    await run(today + 60, "DONE", true);
+    await run(today + 360, "DONE", false);
+    await run(today + 660, "SKIPPED", null);
+    await run(today + 960, "RUNNING", null); // in flight: not counted
+    await run(today + 1260, "DONE", false, "manual"); // Run now: not counted
+    await run(today - 400 * 86_400, "DONE", true); // older than a year
+    const expected = [
+      { day: new Date((today - 86_400) * 1000).toISOString().slice(0, 10), passed: 1, failed: 0, skipped: 0 },
+      { day: new Date(today * 1000).toISOString().slice(0, 10), passed: 1, failed: 1, skipped: 1 },
+    ];
+    expect(await repo.dailyRuns(id, now - 365 * 86_400)).toEqual(expected);
+    const res = await daysRoute.GET(req(`/api/jobs/${id}/days`), ctx(id));
+    expect(await res.json()).toEqual({ days: expected });
+    // Private job: a visitor without a session gets a 404; public: anyone.
+    expect((await daysRoute.GET(new Request(`${BASE}/api/jobs/${id}/days`), ctx(id))).status).toBe(404);
+    await repo.updateJob(id, { public: true });
+    expect((await daysRoute.GET(new Request(`${BASE}/api/jobs/${id}/days`), ctx(id))).status).toBe(200);
+    await repo.updateJob(id, { public: false }); // leave the public list as the later tests expect it
   });
 
   it("the SQL executor path: claim once, chain steps, record, export, settle", async () => {
