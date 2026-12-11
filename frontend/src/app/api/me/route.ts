@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     wallet: s?.wallet ?? null,
     studioAllowed: s ? isStudioAllowed(s.wallet) : false,
     isAdmin: s ? isAdmin(s.wallet) : false,
-    relayers: { studio: relayerAddress("studio"), bradbury: relayerAddress("bradbury") },
+    relayers: { studio: relayerAddress("studio"), bradbury: relayerAddress("bradbury"), clarke: relayerAddress("clarke") },
     pool: { bradbury: poolAddress(), v2: !!poolV2Address() },
   });
 }

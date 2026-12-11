@@ -71,11 +71,16 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
   signed by the Bradbury relayer, so `lib/jobs/targets.ts` guards them exactly like GenLayer writes: value 0,
   no system contracts (pools, both consensus deployments, the relayer), ChainHeartbeat only under the job's id.
   The "Testnet Chain Heartbeat" is an ordinary template; the Foundation's copy is a public system job.
-- **Clarke** (`network: "clarke"`) has system jobs only, today the Clarke Heartbeat: `validateJobInput`
-  refuses user jobs there, Run now is blocked, it has no pool and is in no network picker. It signs with
+- **Clarke** (`network: "clarke"`) runs anyone's jobs exactly like Bradbury (since 2026-12-11): same
+  validation, quota (per network), gates, draft-until-funded, Run now, alert-email charging, and the SAME
+  UptimePool contract (it is on chain 4221's EVM layer, shared by both deployments; `isPaid`/`DEPLOYMENTS`
+  in `lib/chains.ts`). Settlement runs per network, one after the other; settlement ids are numbered past
+  every network's last (`repo.recordSettlement`). EVM steps stay Bradbury-only. It signs with
   `RELAYER_KEY_CLARKE`, else the Bradbury relayer key, pays Bradbury's fee distribution, deploys Bradbury's
-  builds (`targets.json` `job_networks`), and never sends before `assertOverlayOpen(CLARKE)` (a closed
-  overlay = a SKIPPED run). Heartbeat records are per network (`storeFor(net)`); KV is Bradbury's only.
+  builds (`targets.json` `job_networks`); Clarke's WebProbe/Ask are code constants
+  (`CLARKE_PRESET_CONTRACTS`, env overrides `UPTIME_WEBPROBE_CLARKE` / `UPTIME_ASK_CLARKE`). Nothing is sent
+  before `assertOverlayOpen(CLARKE)` (`networkClosed` per dispatch; a closed overlay = a SKIPPED run).
+  Heartbeat records are per network (`storeFor(net)`); KV is Bradbury's only.
 - **UptimePool v2** (`contracts/evm/src/UptimePoolV2.sol`, community pools) is switched on by
   `UPTIME_POOL_V2_BRADBURY` alone; unset = v1 everywhere and the backing UI hidden.
 

@@ -155,13 +155,13 @@ export function validateAssertions(raw: unknown, steps: Step[]): Assertion[] {
 
 export function validateJobInput(body: Record<string, unknown>): JobInput {
   const network = body.network;
-  // Clarke has system jobs only (the Clarke Heartbeat): no pool, no Run now, no wizard.
-  if (network === "clarke") fail("Clarke runs the Foundation's Clarke Heartbeat only for now: use studio or bradbury");
-  if (network !== "studio" && network !== "bradbury") fail("network must be studio or bradbury");
+  if (network !== "studio" && network !== "bradbury" && network !== "clarke") fail("network must be studio, bradbury or clarke");
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
   if (!name) fail("name is required");
   const schedule = sched(body.schedule, "schedule");
   const steps = validateSteps(body.steps);
+  // EVM steps test the chain under both deployments, signed by the Bradbury scheduler wallet (and
+  // `{{relayer}}` must be that wallet): one network is enough for them, and it is Bradbury.
   if (network !== "bradbury" && steps.some((x) => isEvmKind(x.kind))) {
     fail("EVM steps run on the GenLayer Testnet Chain, under Bradbury: use the Bradbury network");
   }

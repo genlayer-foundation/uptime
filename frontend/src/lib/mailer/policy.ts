@@ -129,13 +129,17 @@ export async function counterGate(
 
 const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
 
+// Bradbury and Clarke jobs pay for their alert emails from the job's pool (one pool contract on
+// chain 4221 serves both); Studio emails are free.
+const paidNetwork = (n: string) => n === "bradbury" || n === "clarke";
+
 type Gate = { ok: true; owner: string; jobId: string; rule: AlertRule } | { ok: false; result: NotifyResult };
 
 /** Steps 1 and 3, shared by run alerts and digests. */
 async function commonGates(deps: MailerDeps, cfg: MailerConfig, job: AlertJob, trigger: AlertTrigger | null): Promise<Gate> {
   const missing = armedMissing(cfg);
   if (!deps.provider && !missing.includes("MAILER_PROVIDER")) missing.push("MAILER_PROVIDER");
-  if (job.network === "bradbury") {
+  if (paidNetwork(job.network)) {
     missing.push(...bradburyMissing(cfg));
     if (!deps.charger && !missing.includes("MAILER_KEY")) missing.push("MAILER_KEY");
   }
@@ -158,7 +162,7 @@ async function commonGates(deps: MailerDeps, cfg: MailerConfig, job: AlertJob, t
 /** Step 4. */
 async function networkGate(deps: MailerDeps, job: AlertJob, owner: string): Promise<NotifyResult | null> {
   if (job.network === "studio" && !(await deps.studioAllowed(owner))) return { status: "throttled", reason: "studio_not_allowed" };
-  if (job.network === "bradbury" && !(job.poolId && BYTES32.test(job.poolId))) return { status: "throttled", reason: "no_pool" };
+  if (paidNetwork(job.network) && !(job.poolId && BYTES32.test(job.poolId))) return { status: "throttled", reason: "no_pool" };
   return null;
 }
 
@@ -322,7 +326,7 @@ async function sendOne(
     return { recipientId: c.rid, outcome: "skipped", reason: "not_verified" };
   }
   const network = c.job.network;
-  const priceWei = network === "bradbury" ? cfg.priceWei!.toString() : null;
+  const priceWei = paidNetwork(network) ? cfg.priceWei!.toString() : null;
   const base = {
     claimKey: c.claimKey(r.id),
     kind: c.kind,
@@ -361,7 +365,7 @@ async function sendOne(
   if (!row) return { recipientId: r.id, outcome: "skipped", reason: "duplicate" };
 
   let chargeTx: string | undefined;
-  if (network === "bradbury") {
+  if (paidNetwork(network)) {
     let res;
     try {
       res = await deps.charger!.charge({

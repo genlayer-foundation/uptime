@@ -1,4 +1,4 @@
-// The Clarke Heartbeat: the same hourly checks as Bradbury's, on Clarke, as a system job only.
+// The Clarke Heartbeat: the same hourly checks as Bradbury's, on Clarke, as a system job.
 // No chain, no database: fakes and the in-memory repo.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -53,17 +53,17 @@ describe("Clarke network wiring", () => {
     expect(feesFor("clarke", {})).toEqual(feesFor("bradbury", {}));
     expect(CANARY_SOURCES.clarke).toBe(CANARY_SOURCES.bradbury);
     expect(CHAINS.clarke.explorerUrl).toBe("https://scan.clarke.genlayer.com");
-    expect(CHAINS.clarke.poolRpc).toBeNull();
+    // The pool lives on chain 4221's EVM layer, shared with Bradbury.
+    expect(CHAINS.clarke.poolRpc).toBe(CHAINS.bradbury.poolRpc);
     expect(CHAINS.clarke.chain.consensusMainContract?.address).toBe(CLARKE.contracts.consensusMain);
   });
 
-  it("refuses user jobs on Clarke, Run now on Clarke jobs, and writes to the Clarke Heartbeat", () => {
+  it("refuses writes to the Clarke Heartbeat; its canary is open to a visitor's Run now", () => {
     const steps = [{ id: "w", kind: "write", contract: CLARKE_HEARTBEAT_CONTRACT, method: "bump", args: [1] }];
-    expect(() => validateJobInput({ name: "x", network: "clarke", schedule: { everyMinutes: 60 }, steps })).toThrow(/Clarke/);
+    // A Clarke job is valid; the guard refuses the system contract it calls.
+    expect(validateJobInput({ name: "x", network: "clarke", schedule: { everyMinutes: 60 }, steps }).network).toBe("clarke");
     expect(stepsRefusal(steps as never, {})).toMatch(/system contract/);
-    expect(manualBlocker({ network: "clarke", schedule: { everyMinutes: 60 }, steps: [{ id: "c", kind: "deploy", preset: "canary", args: [] }] }, true)).toMatch(
-      /Clarke/
-    );
+    expect(manualBlocker({ network: "clarke", schedule: { everyMinutes: 60 }, steps: [{ id: "c", kind: "deploy", preset: "canary", args: [] }] }, true)).toBeNull();
   });
 });
 
@@ -92,7 +92,8 @@ describe("Clarke Heartbeat job", () => {
     let now = T0;
     const { repo, d } = deps(() => now);
     const c = await ensureHeartbeatJob(repo, OWNER, CLARKE_HEARTBEAT_CONTRACT, now, "clarke");
-    const tick = vi.fn(async (net: string) =>
+    type Tick = { tick: number; probes: { kind: string; txHash?: string }[] } | { skipped: string };
+    const tick = vi.fn(async (net: string): Promise<Tick> =>
       net === "clarke" ? { skipped: "skipped: GenLayer Clarke: epoch 0, GenLayer transactions open at epoch 1" } : { tick: 1, probes: [] }
     );
     now = c!.schedules[0].nextDueAt;

@@ -6,17 +6,17 @@ import { poolAddress, poolV2Address } from "@/lib/pool/abi";
 
 export const dynamic = "force-dynamic";
 
-const NETWORKS: Network[] = ["studio", "bradbury"];
+const NETWORKS: Network[] = ["studio", "bradbury", "clarke"];
 
 // Prefilled job templates. Shape (lib/jobs/client.ts `PresetsResponse`):
 //   { minIntervalSec, pool: { bradbury, v2 }, presets: [{ id, name, description,
-//     networks, availability: { studio, bradbury }, template: { steps, schedule, assertions },
-//     templates: { studio, bradbury } }] }
+//     networks, availability: { studio, bradbury, clarke }, template: { steps, schedule, assertions },
+//     templates: { studio, bradbury, clarke } }] }
 // `template` carries the contract addresses of ?network= (default bradbury);
-// `templates` has both, since preset contracts live at different addresses.
+// `templates` has every network, since preset contracts live at different addresses.
 export async function GET(request: Request) {
   const n = new URL(request.url).searchParams.get("network");
-  const network: Network = n === "studio" ? "studio" : "bradbury";
+  const network: Network = n === "studio" || n === "clarke" ? n : "bradbury";
   const byNetwork = Object.fromEntries(NETWORKS.map((x) => [x, templates(x, presetContracts(x))])) as Record<
     Network,
     ReturnType<typeof templates>

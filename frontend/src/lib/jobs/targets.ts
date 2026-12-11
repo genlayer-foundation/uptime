@@ -16,7 +16,7 @@
 import { BRADBURY, CLARKE } from "@/lib/chains";
 import { parseWalletList } from "./allowlist";
 import { CLARKE_HEARTBEAT_CONTRACT } from "@/lib/heartbeat/networks";
-import { CHAIN_HEARTBEAT_CONTRACT, CHAIN_HEARTBEAT_V1 } from "./presets";
+import { CHAIN_HEARTBEAT_CONTRACT, CHAIN_HEARTBEAT_V1, CLARKE_PRESET_CONTRACTS } from "./presets";
 import type { Step } from "./types";
 
 // Both write kinds sign with the relayer: GenLayer writes and EVM calls (the same key, the same
@@ -35,7 +35,10 @@ const SYSTEM_ENV = [
   "UPTIME_POOL_V2_BRADBURY",
 ];
 // Preset contracts whose records are keyed by a caller-supplied id.
-const PRESET_ENV = ["UPTIME_WEBPROBE_STUDIO", "UPTIME_WEBPROBE_BRADBURY", "UPTIME_ASK_STUDIO", "UPTIME_ASK_BRADBURY"];
+const PRESET_ENV = [
+  "UPTIME_WEBPROBE_STUDIO", "UPTIME_WEBPROBE_BRADBURY", "UPTIME_WEBPROBE_CLARKE",
+  "UPTIME_ASK_STUDIO", "UPTIME_ASK_BRADBURY", "UPTIME_ASK_CLARKE",
+];
 const OWN_ID = new Set(["{{job_id}}", "{{uptime_id}}"]);
 
 function listed(names: string[], env: Env): Set<string> {
@@ -59,7 +62,9 @@ export function systemTargets(env: Env = process.env): Set<string> {
 }
 
 export function presetTargets(env: Env = process.env): Set<string> {
-  return listed(PRESET_ENV, env).add(CHAIN_HEARTBEAT_CONTRACT.toLowerCase());
+  const out = listed(PRESET_ENV, env).add(CHAIN_HEARTBEAT_CONTRACT.toLowerCase());
+  for (const a of Object.values(CLARKE_PRESET_CONTRACTS)) out.add(a.toLowerCase());
+  return out;
 }
 
 /** Why these steps may not be saved, or null. Addresses behind "$step.address" are checked at run time. */

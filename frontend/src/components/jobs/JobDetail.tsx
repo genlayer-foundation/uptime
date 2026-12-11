@@ -247,8 +247,12 @@ export function JobDetail({ id }: { id: string }) {
           <RunCharts runs={windowRuns} />
         </div>
 
-        {job.network === "bradbury" && (
-          <Section id="funding" title="Funding" subtitle="This job's GEN pool on GenLayer Testnet Bradbury. Only the owner's wallet can change its caps or pause it.">
+        {(job.network === "bradbury" || job.network === "clarke") && (
+          <Section
+            id="funding"
+            title="Funding"
+            subtitle={`This job's GEN pool on the GenLayer Testnet Chain${job.network === "clarke" ? " (Bradbury and Clarke jobs share one pool contract)" : ""}. Only the owner's wallet can change its caps or pause it.`}
+          >
             {job.poolId ? (
               <div className="grid gap-4">
                 {job.preset !== "heartbeat" && <Backers poolId={job.poolId} wallet={me?.wallet ?? null} />}

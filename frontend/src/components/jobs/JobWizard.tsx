@@ -63,6 +63,15 @@ function presetOk(p: Preset, n: Network) {
   return p.availability?.[n] ?? { ok: true };
 }
 
+// Bradbury and Clarke jobs are funded from a pool (one pool contract on chain 4221 serves both).
+const paid = (n: Network) => n === "bradbury" || n === "clarke";
+
+const NETWORK_BLURB: Record<Network, string> = {
+  bradbury: "Real GenLayer validators. You fund the job's budget from your wallet.",
+  clarke: "GenLayer's newer testnet deployment, on the same chain and wallet as Bradbury. You fund the job's budget from your wallet.",
+  studio: "GenLayer's hosted Studio network. GEN is free here, so there is no budget.",
+};
+
 function tryGen(s: string): bigint | null {
   try {
     return parseGen(s);
@@ -136,7 +145,7 @@ export function JobWizard() {
   // The scheduler only funds runs from that pool, so never invent one here.
   const [createdPoolId, setCreatedPoolId] = useState<string | null>(null);
   const [poolAddr, setPoolAddr] = useState<string | null>(null);
-  const [sender, setSender] = useState<string | null>(null);
+  const [senders, setSenders] = useState<Partial<Record<Network, string | null>>>({});
   const [email, setEmail] = useState("");
   const [wantEmail, setWantEmail] = useState(false);
   const [alertsAvailable, setAlertsAvailable] = useState<boolean | null>(null);
@@ -157,8 +166,8 @@ export function JobWizard() {
     // The address runs are sent from: owner-gated contracts must allow it.
     fetch("/api/me", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((m: { relayers?: Record<Network, string | null> } | null) => setSender(m?.relayers?.bradbury ?? null))
-      .catch(() => setSender(null));
+      .then((m: { relayers?: Partial<Record<Network, string | null>> } | null) => setSenders(m?.relayers ?? {}))
+      .catch(() => setSenders({}));
   }, []);
 
   // Email alerts are offered only where the server has them switched on.
@@ -172,10 +181,19 @@ export function JobWizard() {
 
   const studioAllowed = !!me?.studioAllowed;
   const presetFor = (t: Task) => presets?.find((p) => p.id === t.preset);
+  // The networks this draft can run on: both testnets for everyone, Studio for allowlisted
+  // wallets; a template job only where its template is available.
+  const networksFor = (d: Draft): Network[] => {
+    const p = d.preset ? presets?.find((x) => x.id === d.preset) : undefined;
+    const all: Network[] = studioAllowed ? ["bradbury", "clarke", "studio"] : ["bradbury", "clarke"];
+    const out = all.filter((n) => !p || presetOk(p, n).ok);
+    return out.includes(d.network) ? out : [d.network, ...out];
+  };
 
   function start(t: Task | null) {
     const p = t ? presetFor(t) : undefined;
-    const net: Network = p && !presetOk(p, "bradbury").ok && studioAllowed ? "studio" : "bradbury";
+    // Bradbury first, then Clarke, then Studio (allowlisted wallets): the first where the template runs.
+    const net: Network = !p || presetOk(p, "bradbury").ok ? "bradbury" : presetOk(p, "clarke").ok ? "clarke" : studioAllowed ? "studio" : "bradbury";
     let d = p ? draftFromTemplate({ name: (p as Preset & { jobName?: string }).jobName ?? p.name, preset: p.id, ...presetTemplate(p, net) }, net) : draftFromTemplate({ name: "Untitled job" }, net);
     if (d.steps.length === 0) d.steps = [blankStep("write", [])];
     // "Call a contract" starts as just the call; a follow-up read and rules live in Advanced.
@@ -250,7 +268,7 @@ export function JobWizard() {
     return out;
   }
 
-  const errorsHere = draft && screen === "setup" ? setupErrors(draft) : draft && screen === "fund" && draft.network === "bradbury" && poolAddr ? Object.values(fundingErrors(draft)) : [];
+  const errorsHere = draft && screen === "setup" ? setupErrors(draft) : draft && screen === "fund" && paid(draft.network) && poolAddr ? Object.values(fundingErrors(draft)) : [];
   if (draft && screen === "fund" && wantEmail && !EMAIL.test(email.trim())) errorsHere.push("Enter the email address for alerts.");
 
   function next() {
@@ -274,7 +292,7 @@ export function JobWizard() {
         setCreatedId(id);
         setCreatedPoolId(poolId);
       }
-      if (fund && draft.network === "bradbury" && poolAddr) {
+      if (fund && paid(draft.network) && poolAddr) {
         if (!poolId) throw new Error("The server did not assign a budget to this job.");
         setSubmitting(JOBS_MOCK ? "Funding (simulated)…" : "Confirm the deposit in your wallet…");
         await depositPool(
@@ -308,7 +326,7 @@ export function JobWizard() {
 
   const rpd = draft ? runsPerDay(draft.schedule) : null;
   const txSteps = draft?.steps.filter((s) => !isReadKind(s.kind)).length ?? 0;
-  const funded = draft?.network === "bradbury" && !!poolAddr;
+  const funded = !!draft && paid(draft.network) && !!poolAddr;
   const screens: { id: Screen; label: string }[] = [
     { id: "task", label: "What to check" },
     { id: "setup", label: "Set it up" },
@@ -363,7 +381,7 @@ export function JobWizard() {
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {TASKS.map((t) => {
                   const p = presetFor(t);
-                  const ok = !!p && (presetOk(p, "bradbury").ok || (studioAllowed && presetOk(p, "studio").ok));
+                  const ok = !!p && (presetOk(p, "bradbury").ok || presetOk(p, "clarke").ok || (studioAllowed && presetOk(p, "studio").ok));
                   const reason = !p ? (presets ? "Not available on this server" : undefined) : (presetOk(p, "bradbury").reason ?? undefined);
                   return (
                     <Choice key={t.id} disabled={!ok} onClick={() => start(t)} title={!ok ? reason : undefined}>
@@ -394,7 +412,7 @@ export function JobWizard() {
           <>
             <CardHeader title={task ? (taskById(task)?.title ?? "Set it up") : "Start from scratch"} />
             <CardBody className="grid gap-6">
-              <PlainFields task={task} draft={draft} onChange={update} sender={sender} />
+              <PlainFields task={task} draft={draft} onChange={update} sender={senders[draft.network] ?? null} />
 
               <div className="grid gap-2">
                 <span className="text-xs font-medium uppercase tracking-wider text-muted">How often</span>
@@ -433,16 +451,12 @@ export function JobWizard() {
               <Advanced open={advanced} onToggle={setAdvanced}>
                 <div className="grid gap-3">
                   <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Network</h3>
-                  {studioAllowed ? (
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {(["bradbury", "studio"] as Network[]).map((n) => (
+                  {networksFor(draft).length > 1 ? (
+                    <div className={`grid gap-3 ${networksFor(draft).length > 2 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+                      {networksFor(draft).map((n) => (
                         <Choice key={n} selected={draft.network === n} onClick={() => setNetwork(n)}>
                           <span className="text-sm font-medium text-foreground">{networkName(n)}</span>
-                          <span className="text-xs text-muted">
-                            {n === "bradbury"
-                              ? "Real GenLayer validators. You fund the job's budget from your wallet."
-                              : "GenLayer's hosted Studio network. GEN is free here, so there is no budget."}
-                          </span>
+                          <span className="text-xs text-muted">{NETWORK_BLURB[n]}</span>
                         </Choice>
                       ))}
                     </div>
@@ -489,7 +503,7 @@ export function JobWizard() {
                   </div>
                 </Alert>
               )}
-              {draft.network === "bradbury" && !poolAddr && (
+              {paid(draft.network) && !poolAddr && (
                 <Alert tone="warn" title="Funding is not available yet">
                   You can still create the job; it runs once funded.
                 </Alert>

@@ -309,6 +309,53 @@ describe.skipIf(!url)("API against Postgres", () => {
     await repo.updateJob(clarke!.id, { public: false });
   });
 
+  it("a user's Clarke job: created through the API as a draft, run, and settled on the shared pool", async () => {
+    const { POST } = await import("@/app/api/jobs/route");
+    const res = await POST(req("/api/jobs", { method: "POST", body: JSON.stringify({
+      name: "clarke ping", network: "clarke", schedule: { everyMinutes: 5 },
+      steps: [{ id: "w", kind: "write", contract: C1, method: "ping", args: ["{{job_id}}"] }],
+    }) }));
+    expect(res.status).toBe(201);
+    const made: Job = (await res.json()).job;
+    expect(made).toMatchObject({ network: "clarke", state: "draft" });
+    expect(made.poolId).toMatch(/^0x[0-9a-f]{64}$/);
+
+    const { PgRepo } = await import("@/lib/jobs/repo");
+    const { getPool } = await import("@/lib/jobs/db");
+    const { dispatchDue, reconcile } = await import("@/lib/jobs/executor");
+    const { settle } = await import("@/lib/jobs/pool/pool");
+    const repo = new PgRepo(getPool());
+    const now = Math.floor(Date.now() / 1000);
+    const row = (await repo.getJob(made.id))!;
+    await repo.updateJob(made.id, { state: "active" });
+    await repo.replaceSchedules(made.id, [{ ...row.schedules[0], nextDueAt: now - 60, anchorAt: now - 60 }]);
+    const used: string[] = [];
+    const client = {
+      deployContract: async () => "0xd1" as `0x${string}`,
+      writeContract: async () => "0xc1a",
+      readContract: async () => BigInt(1),
+      getTransaction: async () => ({ statusName: "ACCEPTED", createdTimestamp: "10", lastVoteTimestamp: "20" }),
+    };
+    const deps = {
+      repo, gate: { allowlist: new Set<string>(), funding: async () => ({ ok: true }) },
+      clientFor: (n: string) => (used.push(n), client), relayerFor: () => "0x3333333333333333333333333333333333333333", nowSec: () => now,
+      deployPresets: {}, runCostWei: () => BigInt(3), networkClosed: async () => null,
+    };
+    expect((await dispatchDue(deps as never)).started).toBe(1);
+    await reconcile(deps as never);
+    expect(used).toContain("clarke");
+    expect(await repo.unsettled("bradbury", now + 10, 10)).toEqual([]);
+    expect(await repo.unsettled("clarke", now + 10, 10)).toHaveLength(1);
+    // One pool contract: Clarke's settlement id continues past Bradbury's (1), even if the chain lags.
+    const charge = async () => ({ hash: "0xc2" as `0x${string}`, outcomes: [{ charged: true }], chargedWei: "3" });
+    const charger = { lastSettlement: async () => BigInt(0), simulate: async () => undefined, charge };
+    expect(await settle(repo, now + 10, { enabled: true, charger: async () => charger, network: "clarke" })).toMatchObject({
+      network: "clarke", lines: 1, charged: 1, onchainId: "2",
+    });
+    expect(await repo.unsettled("clarke", now + 10, 10)).toEqual([]);
+    await repo.updateJob(made.id, { state: "deleted" });
+  });
+
   it("the Postgres AlertsRepo round-trips the mailer's ledger", async () => {
     const { pgAlertsRepo } = await import("@/lib/jobs/alertsRepo");
     const { getPool } = await import("@/lib/jobs/db");

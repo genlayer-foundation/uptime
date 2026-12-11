@@ -1,6 +1,7 @@
 // Job CRUD rules, independent of HTTP so the gate is testable without a
 // server. Routes in app/api/jobs/* are thin wrappers over these.
 
+import { isPaid } from "@/lib/chains";
 import { bradburyMaxJobs, studioMaxJobs } from "./allowlist";
 import { runGate, studioGate, type GateDeps } from "./gate";
 import { isId, newId, poolIdFor } from "./ids";
@@ -37,10 +38,12 @@ export async function createJob(deps: ServiceDeps, wallet: string, body: Record<
       return fail(429, `GenLayer Studio quota reached: at most ${studioMaxJobs()} jobs per wallet`);
     }
   }
-  if (body.network === "bradbury" && (await deps.repo.countLiveJobs(owner, "bradbury")) >= bradburyMaxJobs()) {
-    return fail(429, `Bradbury quota reached: at most ${bradburyMaxJobs()} jobs per wallet (delete one first)`);
+  // Bradbury and Clarke: the same quota, counted per network.
+  if (typeof body.network === "string" && isPaid(body.network) && (await deps.repo.countLiveJobs(owner, body.network)) >= bradburyMaxJobs()) {
+    const label = body.network === "clarke" ? "Clarke" : "Bradbury";
+    return fail(429, `${label} quota reached: at most ${bradburyMaxJobs()} jobs per wallet (delete one first)`);
   }
-  if (body.preset === "heartbeat") return fail(403, "The Bradbury Heartbeat is run by the Foundation and cannot be created");
+  if (body.preset === "heartbeat") return fail(403, "The Heartbeat is run by the Foundation and cannot be created");
 
   let input;
   try {
@@ -62,9 +65,9 @@ export async function createJob(deps: ServiceDeps, wallet: string, body: Record<
     id,
     owner,
     ...input,
-    // Bradbury starts as a draft: it schedules once the owner has funded the
-    // pool and resumes it. The funding gate is checked again on every run.
-    state: input.network === "bradbury" ? "draft" : "active",
+    // Bradbury and Clarke start as a draft: the job schedules once the owner has funded
+    // the pool and resumes it. The funding gate is checked again on every run.
+    state: isPaid(input.network) ? "draft" : "active",
     poolId: poolIdFor(id),
     perRunCapWei: typeof cap === "string" && cap ? cap : null,
     schedules: schedulesFor(input, now),

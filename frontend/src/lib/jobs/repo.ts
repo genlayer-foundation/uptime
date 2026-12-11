@@ -525,7 +525,9 @@ export class PgRepo implements Repo {
   async recordSettlement(network: Network, untilSec: number, lines: ChargeLine[], minOnchainId: bigint) {
     return this.tx(async (c) => {
       const total = lines.reduce((s, l) => s + BigInt(l.amountWei), BigInt(0));
-      const prev = await c.query("SELECT coalesce(max(onchain_id), 0)::text AS m FROM settlements WHERE network = $1", [network]);
+      // One pool contract serves Bradbury and Clarke: its settlement ids are shared, so number
+      // past the last of ANY network (Studio never settles).
+      const prev = await c.query("SELECT coalesce(max(onchain_id), 0)::text AS m FROM settlements");
       const r = await c.query("INSERT INTO settlements (network, period_end, total_wei) VALUES ($1,$2,$3) RETURNING id", [
         network, at(untilSec), total.toString(),
       ]);

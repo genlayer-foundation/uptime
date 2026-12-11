@@ -37,6 +37,7 @@ export async function executorDeps(): Promise<ExecutorDeps> {
   ensureMailerWired();
   const clients = new Map<Network, ChainClient>();
   let evm: EvmClient | null = null;
+  let clarkeClosed: Promise<string | null> | null = null;
   return {
     ...(await serviceDeps()),
     clientFor: (n) => {
@@ -60,6 +61,15 @@ export async function executorDeps(): Promise<ExecutorDeps> {
         tick: recs[0]?.tick ?? 0,
         probes: recs.map((r) => ({ kind: r.kind, qid: r.qid, txHash: r.txHash, status: r.status, error: r.error })),
       };
+    },
+    networkClosed: async (n) => {
+      if (n !== "clarke") return null;
+      // Once per dispatch: a deps object lives for one cron request.
+      clarkeClosed ??= assertOverlayOpen(CLARKE).then(
+        () => null,
+        (e) => `skipped: ${e instanceof Error ? e.message : String(e)}`
+      );
+      return clarkeClosed;
     },
     runCostWei,
     onRunDecided,

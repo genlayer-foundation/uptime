@@ -20,6 +20,7 @@
 // results under the caller (web_probe, ask: "caller|job|run") are read back
 // under the visitor's address for that run.
 
+import { isPaid } from "@/lib/chains";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { abi } from "genlayer-js";
 import { keccak256, stringToHex, toHex, toRlp } from "viem";
@@ -126,7 +127,10 @@ export function checkManualTx(tx: ChainTx, e: Expect, runner: string, notBefore:
   const recipient = String(tx.recipient ?? tx.to_address ?? "").toLowerCase();
   if (e.kind === "write" && recipient !== e.to) return "the transaction targets a different contract";
 
-  if (network === "bradbury") {
+  // Bradbury and Clarke: genlayer-js 2.x shape. `tx` was read through that deployment's own node
+  // (reader(network)), which reads its own ConsensusData only: a tx sent to the other deployment
+  // comes back UNINITIALIZED, with no sender, so it fails the sender check above (seen live).
+  if (isPaid(network)) {
     const raw = typeof tx.txData === "string" ? tx.txData.toLowerCase() : "";
     if (!raw) return "the transaction carries no call data";
     if (raw !== e.data.toLowerCase()) return "the transaction is not this job's action (method, arguments or code differ)";

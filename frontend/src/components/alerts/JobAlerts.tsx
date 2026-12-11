@@ -42,7 +42,8 @@ export function JobAlerts({ job, wallet }: { job: Job; wallet: string | null }) 
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [allowance, setAllowance] = useState<MailerAllowance | null | undefined>(undefined);
-  const bradbury = job.network === "bradbury";
+  // Bradbury and Clarke: emails are paid from the job's pool (the same pool contract).
+  const bradbury = job.network === "bradbury" || job.network === "clarke";
 
   const load = useCallback(async () => {
     try {

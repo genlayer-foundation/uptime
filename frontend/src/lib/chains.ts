@@ -131,7 +131,8 @@ export const BRADBURY: Deployment = BRADBURY_PHASE_3;
  *
  * Epoch 0 started 2026-11-26 13:05:24 UTC; GenLayer transactions open at epoch 1
  * (`overlayFromEpoch`). Checked 2026-12-11: epoch 2, overlay open, node 0 blocks behind. Uptime has
- * one Clarke job, the Clarke Heartbeat (a system job): `CHAINS.clarke` has no pool and no jobs UI.
+ * the Clarke Heartbeat (a system job) and anyone's jobs, paid from the same UptimePool as Bradbury's
+ * (the pool lives on chain 4221's EVM layer, which both deployments share).
  */
 export const CLARKE: Deployment = {
   name: "GenLayer Clarke",
@@ -215,12 +216,12 @@ export const CHAINS: Record<NetworkKey, NetworkConfig> = {
     poolRpc: BRADBURY.chainRpc,
     explorerUrl: BRADBURY.chainExplorer,
   },
-  // System jobs only (the Clarke Heartbeat), no pool yet. Its tx links go to Clarke's own explorer.
+  // Same chain as Bradbury, so the same pool. Its tx links go to Clarke's own explorer.
   clarke: {
     key: "clarke",
     label: "Clarke",
     chain: clarkeChain,
-    poolRpc: null,
+    poolRpc: CLARKE.chainRpc,
     explorerUrl: CLARKE.genlayerExplorer,
   },
 };
@@ -228,9 +229,23 @@ export const CHAINS: Record<NetworkKey, NetworkConfig> = {
 /** Local Studio, for development only. */
 export const LOCALNET = localnet;
 
-/** Uptime pool contract address per network, from env (not deployed yet). */
+/**
+ * The testnets on chain 4221: every job there is signed by the scheduler wallet and paid from the
+ * owner's UptimePool. Studio is the only network without a pool.
+ */
+export type PaidNetwork = "bradbury" | "clarke";
+export const PAID_NETWORKS: readonly PaidNetwork[] = ["bradbury", "clarke"];
+export function isPaid(n: string): n is PaidNetwork {
+  return n === "bradbury" || n === "clarke";
+}
+export const DEPLOYMENTS: Record<PaidNetwork, Deployment> = { bradbury: BRADBURY, clarke: CLARKE };
+
+/**
+ * Uptime pool contract address per network, from env. Bradbury and Clarke share it: one contract
+ * on chain 4221, one pool per job (its id is the job's), whichever deployment the job runs on.
+ */
 export function poolAddress(network: NetworkKey): Address | undefined {
-  if (network !== "bradbury") return undefined;
+  if (!isPaid(network)) return undefined;
   // Server-side, UPTIME_POOL_V2_BRADBURY (v2) wins; the browser learns it from /api/presets.
   const v = process.env.UPTIME_POOL_V2_BRADBURY || process.env.UPTIME_POOL_BRADBURY || process.env.NEXT_PUBLIC_UPTIME_POOL_BRADBURY;
   return v && v !== "undefined" ? (v.trim() as Address) : undefined;

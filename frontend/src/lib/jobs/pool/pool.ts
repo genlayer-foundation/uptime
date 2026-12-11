@@ -1,4 +1,4 @@
-// Server side of the Bradbury pool: the scheduler's funding check, and the
+// Server side of the pool (Bradbury and Clarke share it): the scheduler's funding check, and the
 // batched settlement that charges pools for the gas the relayer fronted.
 //
 // Pool ids are FIRST-COME on-chain: anyone can create a pool under any id.
@@ -13,6 +13,7 @@ import type { JobRow } from "../internal";
 import type { ChargeLine, LineOutcome, Repo } from "../repo";
 import type { Network } from "../types";
 import { readPrices, runChargeWei, type Prices } from "@/lib/pricing";
+import type { PaidNetwork } from "@/lib/chains";
 import { POOL_ABI, poolAddress, poolChargingEnabled, ROLE_SCHEDULER, SKIP_REASONS } from "@/lib/pool/abi";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
@@ -78,10 +79,10 @@ export function perRunCap(offchainWei: string | null | undefined, onchainWei?: b
 export function fundingDecision(j: JobRow, pool: PoolView | "unconfigured", allowlist: ReadonlySet<string>, runWei: bigint): FundingCheck {
   if (pool === "unconfigured") {
     // Before the pool contract exists only allowlisted (Foundation/Labs)
-    // wallets may run on Bradbury, and the relayer pays.
+    // wallets may run on Bradbury or Clarke, and the relayer pays.
     return isStudioAllowed(j.owner, allowlist)
       ? { ok: true }
-      : { ok: false, reason: "Funding on GenLayer Testnet Bradbury is not available yet" };
+      : { ok: false, reason: `Funding on GenLayer Testnet ${j.network === "clarke" ? "Clarke" : "Bradbury"} is not available yet` };
   }
   if (pool.owner === ZERO) return { ok: false, reason: "Pool not funded: deposit GEN to start this job" };
   if (pool.owner.toLowerCase() !== j.owner) {
@@ -256,13 +257,16 @@ export function runCharges(lines: ChargeLine[], prices: Prices, onchainCap: (poo
   return out;
 }
 
+// One network per call. Bradbury and Clarke jobs draw on the SAME pool contract (chain 4221), so
+// the settle cron charges them one after the other; settlement ids are that contract's, shared
+// across both (repo.recordSettlement numbers them past every network's last one).
 export async function settle(
   repo: Repo,
   nowSec: number,
-  opts: { enabled?: boolean; charger?: () => Promise<PoolCharger>; prices?: Prices } = {}
+  opts: { enabled?: boolean; charger?: () => Promise<PoolCharger>; prices?: Prices; network?: PaidNetwork } = {}
 ): Promise<SettleResult> {
   if (!(opts.enabled ?? poolChargingEnabled())) return { enabled: false };
-  const network: Network = "bradbury";
+  const network: Network = opts.network ?? "bradbury";
   // Amounts come from lib/pricing.ts, the same module the wizard estimates
   // with: each run pays its actual gas plus one flat fee (on its first tx line).
   const prices = opts.prices ?? readPrices();

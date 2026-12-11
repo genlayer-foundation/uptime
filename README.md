@@ -5,6 +5,7 @@
 # Uptime by GenLayer
 
 A paid cron for GenLayer: schedule any call, deploy or read, pay for it in GEN, and track the results over time.
+Jobs run on GenLayer Testnet **Bradbury** or **Clarke** (both on chain 4221, funded from the same pool), or on GenLayer Studio for allowlisted wallets.
 
 ## Example job: Bradbury Heartbeat
 
@@ -118,10 +119,10 @@ Every Python contract is built per network GenVM from one source: deploy `contra
 
 | Contract | Network | What it is |
 |---|---|---|
-| `contracts/evm/src/UptimePool.sol` | Bradbury only (plain EVM on the Arbitrum Orbit chain, chain 4221) | Users lock GEN per uptime. Scheduler and mailer draw from it only within the owner's per-spender allowances. Owner can pause, revoke, or withdraw at any time Deployed at `0x5ea32AdBDF2f3C68C2Fe5566ec3156bF88e41d0A` (`UPTIME_POOL_BRADBURY`; admin `0x3B49…Da97`, scheduler `0xDcA4…84dd`, mailer `0xb696…4774`, read on-chain 2026-11-10). Production now uses v2 |
-| `contracts/evm/src/UptimePoolV2.sol` | Bradbury only (same chain) | Community pools: anyone can back a job, each backer withdraws only their own share. Deployed and set in production (`UPTIME_POOL_V2_BRADBURY`); current address in `INTEGRATIONS.md` (On-chain) |
-| `contracts/src/web_probe.py` | Studio + Bradbury | Preset 2 `check_url` and preset 3 `check_api`. Bradbury (`UPTIME_WEBPROBE_BRADBURY`): Phase 3 `0xBe69B3D95fe2573Cb29a83Fd7EB34a1E19da6185`, Phase 2 was `0x9d1984c170c6E1ed0126925B4a345371239155cB`; Studio: `0x4574A36757da191D34CE3a38060b229928766024` (`UPTIME_WEBPROBE_STUDIO`) |
-| `contracts/src/ask.py` | Studio + Bradbury | Preset 4 `ask`: optional page read, an LLM question, a short normalized answer. Bradbury (`UPTIME_ASK_BRADBURY`): Phase 3 `0x4B7Db78dd8690745EC225A05A28725672c3998E8`, Phase 2 was `0xa47174e0A375C2116f9830498F59748A391D25d8`; Studio: `0x3E6A11b37a94F7dA45E052aE6A2D289d3E8128e6` (`UPTIME_ASK_STUDIO`) |
+| `contracts/evm/src/UptimePool.sol` | Bradbury and Clarke jobs (plain EVM on the Arbitrum Orbit chain, chain 4221) | Users lock GEN per uptime. Scheduler and mailer draw from it only within the owner's per-spender allowances. Owner can pause, revoke, or withdraw at any time Deployed at `0x5ea32AdBDF2f3C68C2Fe5566ec3156bF88e41d0A` (`UPTIME_POOL_BRADBURY`; admin `0x3B49…Da97`, scheduler `0xDcA4…84dd`, mailer `0xb696…4774`, read on-chain 2026-11-10). Production now uses v2 |
+| `contracts/evm/src/UptimePoolV2.sol` | Bradbury and Clarke jobs (same chain) | Community pools: anyone can back a job, each backer withdraws only their own share. Deployed and set in production (`UPTIME_POOL_V2_BRADBURY`); current address in `INTEGRATIONS.md` (On-chain) |
+| `contracts/src/web_probe.py` | Studio + Bradbury + Clarke | Preset 2 `check_url` and preset 3 `check_api`. Clarke: `0xC63B7a889ddC13935064D0C29DAC59Fd8BF969fC` (in code; `UPTIME_WEBPROBE_CLARKE` overrides). Bradbury (`UPTIME_WEBPROBE_BRADBURY`): Phase 3 `0xBe69B3D95fe2573Cb29a83Fd7EB34a1E19da6185`, Phase 2 was `0x9d1984c170c6E1ed0126925B4a345371239155cB`; Studio: `0x4574A36757da191D34CE3a38060b229928766024` (`UPTIME_WEBPROBE_STUDIO`) |
+| `contracts/src/ask.py` | Studio + Bradbury + Clarke | Preset 4 `ask`: optional page read, an LLM question, a short normalized answer. Clarke: `0x1c5efADAe12937954d798631B1d7B274Ae6FA88b` (in code; `UPTIME_ASK_CLARKE` overrides). Bradbury (`UPTIME_ASK_BRADBURY`): Phase 3 `0x4B7Db78dd8690745EC225A05A28725672c3998E8`, Phase 2 was `0xa47174e0A375C2116f9830498F59748A391D25d8`; Studio: `0x3E6A11b37a94F7dA45E052aE6A2D289d3E8128e6` (`UPTIME_ASK_STUDIO`) |
 | `contracts/src/heartbeat.py`, `contracts/src/canary.py` | Bradbury (canary: any network, per-network build) | Preset 1 (the Bradbury Heartbeat). Heartbeat (`HEARTBEAT_CONTRACT`): Phase 3 `0x99609545d458cCe960356e41A13DF8A0C63753cB`, Phase 2 was `0x66a4bF89E8812Ced84C405c6f0Cb0E35153EBb3F`; canaries are a new deploy each tick |
 
 ### UptimePool
@@ -146,7 +147,7 @@ Terms = { uint128 periodAmount, uint64 periodDuration, uint64 startDate (0 = now
 - **One line = one run or one email.** Ids may repeat in a batch, so `maxPerCharge` is the per-run cap and `periodAmount` the per-day cap.
 - **Replay:** `settlementId` must strictly increase per role. A new spender continues the old one's sequence.
 - **A refused line is skipped, not reverted** (`ChargeSkipped(id, role, settlementId, amount, reason)`), so one pool pausing cannot block the others' settlement. Simulate with `eth_call` first and read the events after.
-- **Ids are first-come.** The backend assigns each Bradbury job its `uptimeId` (the job UUID, left-padded to 32 bytes; returned as `job.poolId` by `POST /api/jobs`), and the UI deposits under exactly that id. Before scheduling anything the backend checks `getPool(id).owner == job owner`, so someone squatting an id can block a job but never move its owner's funds.
+- **Ids are first-come.** The backend assigns each Bradbury or Clarke job its `uptimeId` (the job UUID, left-padded to 32 bytes; returned as `job.poolId` by `POST /api/jobs`), and the UI deposits under exactly that id. Before scheduling anything the backend checks `getPool(id).owner == job owner`, so someone squatting an id can block a job but never move its owner's funds.
 - Kept from `NativeGenStaking` (validator-staking-program-tge): OpenZeppelin `ReentrancyGuard`, checks-effects-interactions, revert on a rejected transfer, permanent history plus events, no receive/fallback.
 
 ```bash

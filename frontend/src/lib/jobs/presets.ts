@@ -16,7 +16,8 @@ export type JobTemplate = Omit<Job, "id" | "owner" | "createdAt" | "paused" | "p
 };
 
 // Generic contracts we deploy once per network, each from the build for that
-// network's GenVM: contracts/build/<bradbury|studio>/{web_probe,ask,heartbeat}.py.
+// network's GenVM: contracts/build/<bradbury|studio>/{web_probe,ask,heartbeat}.py (Clarke runs
+// the bradbury build).
 export interface PresetContracts {
   webprobe: string | null;
   ask: string | null;
@@ -29,7 +30,25 @@ function env(name: string): string | null {
   return v && ADDRESS.test(v) ? v : null;
 }
 
+/**
+ * Clarke's copies, from contracts/build/bradbury/ (Clarke runs Bradbury's GenVM), deployed
+ * 2026-12-11 by the Claude dev wallet 0xaDFb…b4b2: web_probe tx 0x2f152420…8df4, ask tx
+ * 0xbf135ddc…5149. Both are permissionless (records are filed under the caller and a run id).
+ * UPTIME_WEBPROBE_CLARKE / UPTIME_ASK_CLARKE override them.
+ */
+export const CLARKE_PRESET_CONTRACTS = {
+  webprobe: "0xC63B7a889ddC13935064D0C29DAC59Fd8BF969fC",
+  ask: "0x1c5efADAe12937954d798631B1d7B274Ae6FA88b",
+} as const;
+
 export function presetContracts(n: Network): PresetContracts {
+  if (n === "clarke") {
+    return {
+      webprobe: env("UPTIME_WEBPROBE_CLARKE") ?? CLARKE_PRESET_CONTRACTS.webprobe,
+      ask: env("UPTIME_ASK_CLARKE") ?? CLARKE_PRESET_CONTRACTS.ask,
+      heartbeat: null,
+    };
+  }
   const N = n === "studio" ? "STUDIO" : "BRADBURY";
   return {
     webprobe: env(`UPTIME_WEBPROBE_${N}`),

@@ -2,7 +2,7 @@
 // sends, signed by the visitor's wallet (window.ethereum), then report each tx
 // hash to /api/jobs/:id/manual, which verifies it on-chain before recording.
 //
-// Bradbury: genlayer-js 2.x with the fee distribution the server sends
+// Bradbury and Clarke: genlayer-js 2.x with the fee distribution the server sends
 // (lib/genlayer/fees.ts; the SDK computes the deposit from FeeManager).
 // Studio: genlayer-js 1.x, the legacy addTransaction hosted Studio decodes
 // (lib/genlayer/studio.ts), no fees. Both SDKs route eth_sendTransaction to the
@@ -50,9 +50,12 @@ async function clientFor(network: Network, account: Address): Promise<Submit> {
     const [{ createClient }, { studionet }] = await Promise.all([import("genlayer-js-v1"), import("genlayer-js-v1/chains")]);
     return createClient({ chain: studionet, account }) as unknown as Submit;
   }
+  // Bradbury and Clarke share the wallet's chain (4221); the GenLayer chain config picks the
+  // deployment (its consensus contracts and its node).
   await ensureBradbury();
-  const [{ createClient }, { bradburyChain }] = await Promise.all([import("genlayer-js"), import("@/lib/chains")]);
-  return createClient({ chain: bradburyChain, account, provider: eth } as never) as unknown as Submit;
+  const [{ createClient }, { bradburyChain, clarkeChain }] = await Promise.all([import("genlayer-js"), import("@/lib/chains")]);
+  const chain = network === "clarke" ? clarkeChain : bradburyChain;
+  return createClient({ chain, account, provider: eth } as never) as unknown as Submit;
 }
 
 async function sign(network: Network, account: Address, call: ManualCall, wire: WireFees): Promise<string> {

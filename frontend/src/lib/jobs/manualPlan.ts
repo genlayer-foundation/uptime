@@ -24,8 +24,6 @@ export function manualSteps(job: JobLike, heartbeat: boolean): Step[] {
 
 /** Why this job cannot be run by a visitor, or null. */
 export function manualBlocker(job: JobLike, heartbeat: boolean): string | null {
-  // Visitor wallets and the manual-run checks are wired for Studio and Bradbury only.
-  if (job.network === "clarke") return "Clarke jobs run on their schedule only";
   const steps = manualSteps(job, heartbeat);
   if (!steps.some(signs)) return "This job has nothing to sign";
   // A visitor's run is checked against the GenLayer transaction it signed (lib/jobs/manual.ts).
@@ -39,12 +37,12 @@ export const signableCount = (job: JobLike, heartbeat: boolean) =>
   manualSteps(job, heartbeat).filter(signs).length;
 
 /**
- * Rough Bradbury deposit per transaction at the default fee distribution: the
+ * Rough Bradbury/Clarke deposit per transaction at the default fee distribution: the
  * execution budget for the leader round and its one rotation. Unused budget
  * is refunded at finalization, so this is an upper estimate. Studio is free.
  */
 export function approxDepositWei(network: Network, txs: number): bigint {
-  if (network !== "bradbury") return BigInt(0);
+  if (network !== "bradbury" && network !== "clarke") return BigInt(0);
   const d = DEFAULT_BRADBURY_FEES;
   return d.executionBudgetPerRound * BigInt(2) * (d.appealRounds + BigInt(1)) * BigInt(txs);
 }

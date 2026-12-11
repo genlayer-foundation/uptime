@@ -87,7 +87,8 @@ export function toJob(j: JobRow): Job {
     schedule: j.schedule,
     steps: j.steps,
     assertions: j.assertions,
-    poolId: j.network === "bradbury" ? j.poolId : undefined,
+    // Bradbury and Clarke jobs draw on a pool (the same pool contract); Studio has none.
+    poolId: j.network === "bradbury" || j.network === "clarke" ? j.poolId : undefined,
     paused: j.state !== "active",
     state: lifecycle(j),
     ...(j.stateReason ? { stateReason: j.stateReason } : {}),

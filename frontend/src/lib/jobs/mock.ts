@@ -437,7 +437,7 @@ const err = (status: number, error: string) => json(status, { error });
 
 function validate(j: Partial<Job>): string | null {
   if (!j.name?.trim()) return "name is required";
-  if (j.network !== "studio" && j.network !== "bradbury") return "network must be studio or bradbury";
+  if (j.network !== "studio" && j.network !== "bradbury" && j.network !== "clarke") return "network must be studio, bradbury or clarke";
   if (!j.schedule || (!j.schedule.everyMinutes && !j.schedule.cron)) return "schedule is required";
   if (j.schedule.everyMinutes && j.schedule.everyMinutes < 5) return "minimum interval is 5 minutes";
   if (!Array.isArray(j.steps) || j.steps.length === 0) return "at least one step is required";
@@ -514,7 +514,7 @@ export async function mockFetch(input: string, init: RequestInit = {}): Promise<
           ...body,
           id,
           // Server-assigned, as in the real backend (derived from the job id).
-          ...(body.network === "bradbury" ? { poolId: poolId(id) } : { poolId: undefined }),
+          ...(body.network === "bradbury" || body.network === "clarke" ? { poolId: poolId(id) } : { poolId: undefined }),
           owner: s.wallet,
           paused: !!body.paused,
           createdAt: new Date().toISOString(),

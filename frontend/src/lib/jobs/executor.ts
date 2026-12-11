@@ -9,6 +9,7 @@
 // budget; leftovers are picked up next call (due stays due, PENDING stays).
 
 import { formatEther } from "viem";
+import { isPaid } from "@/lib/chains";
 import type { ChainClient, ChainTx } from "./chain";
 import type { EvmBlock, EvmClient, EvmReceipt } from "./evm";
 import { runGate, type GateDeps } from "./gate";
@@ -53,7 +54,10 @@ export interface ExecutorDeps {
     | { tick: number; probes: { kind: string; qid?: string; txHash?: string; status?: string; error?: string }[] }
     | { skipped: string }
   >;
-  // Bradbury pass-through cost per tx, in wei (0 = free).
+  // Why `n` takes no GenLayer transactions right now (Clarke before its overlay opens), or null.
+  // Checked before every scheduled run; a refusal = a SKIPPED run, nothing sent.
+  networkClosed?: (n: Network) => Promise<string | null>;
+  // Bradbury/Clarke pass-through cost per tx, in wei (0 = free).
   runCostWei?: () => bigint;
   // Called once EVERY run is decided, pass or fail (email alerts: a failure may
   // alert, a pass may send the recovery email). Must not throw.
@@ -118,6 +122,14 @@ export async function dispatchDue(deps: ExecutorDeps, limit = 100): Promise<Disp
       await dispatchHeartbeat(deps, job, group, ds.slot);
       rep.started++;
       note("started");
+      continue;
+    }
+
+    const closed = deps.networkClosed ? await deps.networkClosed(job.network) : null;
+    if (closed) {
+      await repo.createRun({ id: newId(), jobId: job.id, group: group.key, scheduledFor: ds.slot, state: "SKIPPED", error: closed });
+      rep.skipped++;
+      note("skipped", closed);
       continue;
     }
 
@@ -425,7 +437,7 @@ export async function reconcile(deps: ExecutorDeps, limit = 200): Promise<Reconc
     const manual = run.group === MANUAL_GROUP;
     const client = deps.clientFor(job.network);
     // A manual run was paid by the visitor's wallet: it costs the pool nothing.
-    const cost = job.network === "bradbury" && !job.system && !manual ? (deps.runCostWei?.() ?? BigInt(0)) : BigInt(0);
+    const cost = isPaid(job.network) && !job.system && !manual ? (deps.runCostWei?.() ?? BigInt(0)) : BigInt(0);
     let failed: StepRunRow | null = null;
     let progressed = false;
 
