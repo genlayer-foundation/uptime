@@ -131,7 +131,7 @@ export const BRADBURY: Deployment = BRADBURY_PHASE_3;
  *
  * Epoch 0 started 2026-11-26 13:05:24 UTC; GenLayer transactions open at epoch 1
  * (`overlayFromEpoch`). Checked 2026-12-11: epoch 2, overlay open, node 0 blocks behind. Uptime has
- * no Clarke job yet: this entry is config only, and not in `CHAINS` (no jobs UI, no signer, no pool).
+ * one Clarke job, the Clarke Heartbeat (a system job): `CHAINS.clarke` has no pool and no jobs UI.
  */
 export const CLARKE: Deployment = {
   name: "GenLayer Clarke",
@@ -182,13 +182,14 @@ function chainFor(d: Deployment): GenLayerChain {
 export const bradburyChain: GenLayerChain = chainFor(BRADBURY);
 
 /**
- * Clarke through the pinned genlayer-js 2.0.0-rc.2 ABIs. NOT yet checked that Clarke's v0.6.1
- * ABIs match them (genlayer-js 2.2.0 ships `testnetClarke`): do that before the first Clarke
- * transaction, at epoch 1.
+ * Clarke through the pinned genlayer-js 2.0.0-rc.2 ABIs. Checked 2026-12-11 against
+ * genlayer-networks clarke/abi: every ConsensusMain, ConsensusData and FeeManager item the SDK
+ * calls matches (the only differences, as on Phase 3, are two validator-only functions), and a
+ * canary deploy was accepted on Clarke in 25 s.
  */
 export const clarkeChain: GenLayerChain = chainFor(CLARKE);
 
-export type NetworkKey = "studio" | "bradbury";
+export type NetworkKey = "studio" | "bradbury" | "clarke";
 
 export interface NetworkConfig {
   key: NetworkKey;
@@ -213,6 +214,14 @@ export const CHAINS: Record<NetworkKey, NetworkConfig> = {
     chain: bradburyChain,
     poolRpc: BRADBURY.chainRpc,
     explorerUrl: BRADBURY.chainExplorer,
+  },
+  // System jobs only (the Clarke Heartbeat), no pool yet. Its tx links go to Clarke's own explorer.
+  clarke: {
+    key: "clarke",
+    label: "Clarke",
+    chain: clarkeChain,
+    poolRpc: null,
+    explorerUrl: CLARKE.genlayerExplorer,
   },
 };
 

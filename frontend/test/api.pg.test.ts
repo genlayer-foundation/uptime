@@ -300,6 +300,13 @@ describe.skipIf(!url)("API against Postgres", () => {
     const jobs = await import("@/app/api/jobs/route");
     const pub2 = await (await jobs.GET(new Request(`${BASE}/api/jobs?public=1`))).json();
     expect(pub2.jobs.map((j: Job) => j.name)).toEqual(["Bradbury Heartbeat"]);
+    // Migration 016 lets a job be on Clarke: the Clarke Heartbeat, a second system job.
+    const clarke = await ensureHeartbeatJob(repo, C1, C1, now, "clarke");
+    expect(clarke!.id).not.toBe(hb!.id);
+    expect((await repo.findSystemJob("clarke", "heartbeat"))!.id).toBe(clarke!.id);
+    const pub3 = await (await jobs.GET(new Request(`${BASE}/api/jobs?public=1`))).json();
+    expect(pub3.jobs.map((j: Job) => `${j.name}:${j.network}`).sort()).toEqual(["Bradbury Heartbeat:bradbury", "Clarke Heartbeat:clarke"]);
+    await repo.updateJob(clarke!.id, { public: false });
   });
 
   it("the Postgres AlertsRepo round-trips the mailer's ledger", async () => {

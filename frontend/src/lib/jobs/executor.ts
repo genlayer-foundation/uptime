@@ -19,6 +19,7 @@ import type { Repo } from "./repo";
 import { MANUAL_GROUP } from "./manualPlan";
 import { callRefusal } from "./targets";
 import { CHAIN_HEARTBEAT_PRESET, chainHeartbeatSteps } from "./presets";
+import { HEARTBEAT_LABEL, HEARTBEAT_OFFSET_SEC, isHeartbeatNet, type HeartbeatNet } from "@/lib/heartbeat/networks";
 import {
   consensusOutcome, expand, groupsOf, jsonSafe, MissingDeploy, OK_STATUSES, runPass, sendsValue, settledStatus, stepStatus,
   toCalldata, VALUE_REFUSED, type Group,
@@ -42,10 +43,16 @@ export interface ExecutorDeps {
   nowSec: () => number;
   // Deploy presets per network, by name (deploy steps with `preset` instead of
   // `code`). Each network gets the build for its GenVM (contracts/build/<target>/).
-  deployPresets: Record<Network, Record<string, string>>;
-  // Bradbury Heartbeat example job: submit one tick through the existing
-  // runner, which grades it in its own store (heartbeat_probes) (public dashboard unchanged).
-  heartbeatTick?: () => Promise<{ tick: number; probes: { kind: string; qid?: string; txHash?: string; status?: string; error?: string }[] }>;
+  deployPresets: Partial<Record<Network, Record<string, string>>>;
+  // Heartbeat example jobs (Bradbury, Clarke): submit one tick of that network through the
+  // runner, which grades it in its own store (heartbeat_probes). `skipped` = nothing was sent
+  // (Clarke's overlay not open): the run is SKIPPED, not failed.
+  heartbeatTick?: (
+    net: HeartbeatNet
+  ) => Promise<
+    | { tick: number; probes: { kind: string; qid?: string; txHash?: string; status?: string; error?: string }[] }
+    | { skipped: string }
+  >;
   // Bradbury pass-through cost per tx, in wei (0 = free).
   runCostWei?: () => bigint;
   // Called once EVERY run is decided, pass or fail (email alerts: a failure may
@@ -555,8 +562,18 @@ async function dispatchHeartbeat(deps: ExecutorDeps, job: JobRow, group: Group, 
     await runDecided(deps, job, run.id);
     return;
   }
+  if (!isHeartbeatNet(job.network)) {
+    await deps.repo.updateRun(run.id, { state: "DONE", pass: false, error: `no Heartbeat on ${job.network}` });
+    await runDecided(deps, job, run.id);
+    return;
+  }
   try {
-    const { tick, probes } = await deps.heartbeatTick();
+    const out = await deps.heartbeatTick(job.network);
+    if ("skipped" in out) {
+      await deps.repo.updateRun(run.id, { state: "SKIPPED", error: out.skipped });
+      return;
+    }
+    const { tick, probes } = out;
     let idx = 0;
     for (const p of probes) {
       const failed = p.status === "SUBMIT_FAILED" || !p.txHash;
@@ -586,10 +603,11 @@ export async function ensureHeartbeatJob(
   repo: Repo,
   owner: string | null,
   contract: string | null,
-  nowSec: number
+  nowSec: number,
+  net: HeartbeatNet = "bradbury"
 ): Promise<JobRow | null> {
   if (!owner || !contract) return null;
-  const found = await repo.findSystemJob("bradbury", HEARTBEAT);
+  const found = await repo.findSystemJob(net, HEARTBEAT);
   if (found) {
     // The contract comes from env (HEARTBEAT_CONTRACT). After a redeploy, e.g.
     // on a new consensus deployment, the stored steps follow it, so the public
@@ -601,11 +619,14 @@ export async function ensureHeartbeatJob(
   }
   const schedule = { everyMinutes: 60 };
   const id = newId();
+  // Hourly at the network's own minute (networks.ts): Bradbury at :00, Clarke at :30.
+  const off = HEARTBEAT_OFFSET_SEC[net];
+  const first = initialSchedule(toSpec("job", schedule), nowSec - off, 3600);
   return repo.createJob({
     id,
     owner: owner.toLowerCase(),
-    name: "Bradbury Heartbeat",
-    network: "bradbury",
+    name: `${HEARTBEAT_LABEL[net]} Heartbeat`,
+    network: net,
     preset: HEARTBEAT,
     schedule,
     steps: [
@@ -619,8 +640,7 @@ export async function ensureHeartbeatJob(
     system: true,
     public: true,
     poolId: poolIdFor(id),
-    // The top of the hour, like the Heartbeat always ticked.
-    schedules: [initialSchedule(toSpec("job", schedule), nowSec, 3600)],
+    schedules: [{ ...first, anchorAt: first.anchorAt + off, nextDueAt: first.nextDueAt + off }],
   });
 }
 

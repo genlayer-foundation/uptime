@@ -7,7 +7,7 @@
 
 import type { RuleSettings } from "./limits";
 
-export type Network = "studio" | "bradbury";
+export type Network = "studio" | "bradbury" | "clarke";
 
 export type StepStatus =
   | "PENDING"

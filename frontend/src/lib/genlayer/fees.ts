@@ -80,9 +80,12 @@ function uint(v: unknown, name: string): bigint {
   return n;
 }
 
-/** The fee distribution for a network's txs; null where txs are free (Studio). */
+/**
+ * The fee distribution for a network's txs; null where txs are free (Studio). Clarke takes
+ * Bradbury's (same chain, same FeeManager ABI; BRADBURY_TX_FEES applies to both).
+ */
 export function feesFor(n: NetworkKey, env: Env = process.env): { distribution: FeesDistribution } | null {
-  if (n !== "bradbury") return null;
+  if (n === "studio") return null;
   const d: FeesDistribution = { ...DEFAULT_BRADBURY_FEES, rotations: [...DEFAULT_BRADBURY_FEES.rotations] };
   const raw = env.BRADBURY_TX_FEES?.trim();
   if (raw) {

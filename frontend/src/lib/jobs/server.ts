@@ -4,7 +4,9 @@
 
 import { NextResponse } from "next/server";
 import { CANARY_SOURCES } from "@/lib/heartbeat/canary";
-import { runTick } from "@/lib/heartbeat/runner";
+import { defaultDeps, runTick } from "@/lib/heartbeat/runner";
+import { CLARKE } from "@/lib/chains";
+import { assertOverlayOpen } from "@/lib/genlayer/readiness";
 import { studioAllowlist } from "./allowlist";
 import { getSession, requestHost, sessionSecret, type Session } from "./auth/session";
 import { genlayerClient, readerClient, relayerAddress, type ChainClient } from "./chain";
@@ -44,8 +46,16 @@ export async function executorDeps(): Promise<ExecutorDeps> {
     relayerFor: (n) => relayerAddress(n) ?? "0x0000000000000000000000000000000000000000",
     evm: () => (evm ??= evmClient()),
     deployPresets: DEPLOY_PRESETS,
-    heartbeatTick: async () => {
-      const recs = await runTick();
+    heartbeatTick: async (net) => {
+      // Clarke: nothing is sent unless the live epoch has opened its overlay (readiness.ts).
+      if (net === "clarke") {
+        try {
+          await assertOverlayOpen(CLARKE);
+        } catch (e) {
+          return { skipped: `skipped: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
+      const recs = await runTick(defaultDeps(net));
       return {
         tick: recs[0]?.tick ?? 0,
         probes: recs.map((r) => ({ kind: r.kind, qid: r.qid, txHash: r.txHash, status: r.status, error: r.error })),
@@ -56,7 +66,11 @@ export async function executorDeps(): Promise<ExecutorDeps> {
   };
 }
 
-const DEPLOY_PRESETS = { studio: { canary: CANARY_SOURCES.studio }, bradbury: { canary: CANARY_SOURCES.bradbury } };
+const DEPLOY_PRESETS = {
+  studio: { canary: CANARY_SOURCES.studio },
+  bradbury: { canary: CANARY_SOURCES.bradbury },
+  clarke: { canary: CANARY_SOURCES.clarke },
+};
 
 function wireFees(n: Network): WireFees {
   const f = feesFor(n);

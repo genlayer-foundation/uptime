@@ -27,8 +27,9 @@ import {
 } from "@/lib/genlayer/client";
 import type { TransactionHash } from "genlayer-js/types";
 import { CANARY_SOURCE } from "./canary";
+import type { HeartbeatNet } from "./networks";
 import { appealDue, rotation } from "./probes";
-import * as store from "./store";
+import { storeFor } from "./store";
 import { consensusOutcome, settledStatus } from "@/lib/jobs/spec";
 import type { AppealOutcome, Grade, ProbeRecord, VoteCounts } from "./types";
 
@@ -92,14 +93,15 @@ export interface RunnerDeps {
   now: () => number;
 }
 
-function defaultDeps(): RunnerDeps {
-  const contract = getContractAddress();
-  if (!contract) throw new Error("HEARTBEAT_CONTRACT not configured");
+/** The production wiring for one network's Heartbeat (Bradbury unless told otherwise). */
+export function defaultDeps(net: HeartbeatNet = "bradbury"): RunnerDeps {
+  const contract = getContractAddress(net);
+  if (!contract) throw new Error(net === "bradbury" ? "HEARTBEAT_CONTRACT not configured" : `no Heartbeat contract for ${net}`);
   return {
     contract,
-    client: () => getWriteClient() as unknown as RunnerClient,
-    reader: () => getReadClient() as unknown as RunnerClient,
-    store,
+    client: () => getWriteClient(net) as unknown as RunnerClient,
+    reader: () => getReadClient(net) as unknown as RunnerClient,
+    store: storeFor(net),
     now: () => Math.floor(Date.now() / 1000),
   };
 }

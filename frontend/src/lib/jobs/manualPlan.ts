@@ -14,7 +14,7 @@ import type { Network, Schedule, Step } from "./types";
 export const MANUAL_GROUP = "manual";
 export const MANUAL_MIN_GAP_SEC = 60;
 
-type JobLike = { steps: Step[]; schedule: Schedule };
+type JobLike = { steps: Step[]; schedule: Schedule; network?: Network };
 
 export function manualSteps(job: JobLike, heartbeat: boolean): Step[] {
   if (heartbeat) return job.steps.filter((s) => s.kind === "deploy");
@@ -24,6 +24,8 @@ export function manualSteps(job: JobLike, heartbeat: boolean): Step[] {
 
 /** Why this job cannot be run by a visitor, or null. */
 export function manualBlocker(job: JobLike, heartbeat: boolean): string | null {
+  // Visitor wallets and the manual-run checks are wired for Studio and Bradbury only.
+  if (job.network === "clarke") return "Clarke jobs run on their schedule only";
   const steps = manualSteps(job, heartbeat);
   if (!steps.some(signs)) return "This job has nothing to sign";
   // A visitor's run is checked against the GenLayer transaction it signed (lib/jobs/manual.ts).

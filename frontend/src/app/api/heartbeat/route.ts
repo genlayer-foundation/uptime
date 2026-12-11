@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getContractAddress, NETWORK } from "@/lib/genlayer/client";
+import { getContractAddress, heartbeatNetwork } from "@/lib/genlayer/client";
 import { DEMO_CONTRACT, demoSnapshot } from "@/lib/heartbeat/demo";
 import {
   PRODUCTION_ENDPOINT,
@@ -8,7 +8,8 @@ import {
   sourceSwitchAllowed,
   type DataSource,
 } from "@/lib/heartbeat/source";
-import { getPending, getResults, storeConfigured, type ProbeRecord } from "@/lib/heartbeat/store";
+import { isHeartbeatNet, type HeartbeatNet } from "@/lib/heartbeat/networks";
+import { storeConfigured, storeFor, type ProbeRecord } from "@/lib/heartbeat/store";
 import { latestRun, runsSummary, summarize } from "@/lib/heartbeat/summary";
 
 export const dynamic = "force-dynamic";
@@ -48,8 +49,15 @@ async function proxyProduction(url: URL): Promise<NextResponse> {
 // Public, read-only. Two shapes:
 //   /api/heartbeat?hours=168              summary + hourly series + runs + latest run + recent
 //   /api/heartbeat?hours=168&format=rows  one flat row per probe (Grafana)
+// Bradbury's by default; &network=clarke serves the Clarke Heartbeat in the same shapes.
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const netParam = url.searchParams.get("network") ?? "bradbury";
+  if (!isHeartbeatNet(netParam)) {
+    return NextResponse.json({ error: "network must be bradbury or clarke" }, { status: 400 });
+  }
+  const net: HeartbeatNet = netParam;
+  const network = heartbeatNetwork(net);
   const source: DataSource = resolveSource(request);
   if (source === "production") return proxyProduction(url);
 
@@ -61,15 +69,16 @@ export async function GET(request: Request) {
   let pending: ProbeRecord[];
   if (source === "demo") {
     ({ results, pending } = demoSnapshot(since, nowSec));
-  } else if (!storeConfigured()) {
+  } else if (!storeConfigured(net)) {
     // Not configured on this server yet: say so instead of an empty 500.
     return NextResponse.json(
-      { error: "Bradbury Heartbeat is not recording on this server yet (no results store configured)." },
+      { error: `${network.name} Heartbeat is not recording on this server yet (no results store configured).` },
       { status: 503 }
     );
   } else {
     try {
-      [results, pending] = await Promise.all([getResults(since), getPending()]);
+      const store = storeFor(net);
+      [results, pending] = await Promise.all([store.getResults(since), store.getPending()]);
     } catch (e) {
       // The store is configured but not answering (database down, over its
       // plan quota, tables missing). Readers must be able to tell this from
@@ -115,9 +124,9 @@ export async function GET(request: Request) {
 
   return NextResponse.json(
     {
-      network: NETWORK.name,
-      contract: source === "demo" ? DEMO_CONTRACT : (getContractAddress() ?? null),
-      explorerUrl: NETWORK.explorerUrl,
+      network: network.name,
+      contract: source === "demo" ? DEMO_CONTRACT : (getContractAddress(net) ?? null),
+      explorerUrl: network.explorerUrl,
       generatedAt: nowSec,
       hours,
       ...summarize(results),

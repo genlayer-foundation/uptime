@@ -53,7 +53,7 @@ export interface ManualDeps {
   /** Read-only client per network: getTransaction + readContract. No key needed. */
   reader: (n: Network) => Pick<ChainClient, "getTransaction" | "readContract">;
   nowSec: () => number;
-  deployPresets: Record<Network, Record<string, string>>;
+  deployPresets: Partial<Record<Network, Record<string, string>>>;
   secret: string | null;
   fees: (n: Network) => WireFees;
 }

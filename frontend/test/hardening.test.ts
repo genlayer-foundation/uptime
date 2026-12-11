@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChainClient, ChainTx } from "@/lib/jobs/chain";
 import { BRADBURY, CLARKE } from "@/lib/chains";
 import { CHAIN_HEARTBEAT_V1 } from "@/lib/jobs/presets";
+import { CLARKE_HEARTBEAT_CONTRACT } from "@/lib/heartbeat/networks";
 import { dispatchDue, ensureHeartbeatJob, reconcile, toPublicRun, type ExecutorDeps } from "@/lib/jobs/executor";
 import type { GateDeps } from "@/lib/jobs/gate";
 import { newId, poolIdFor } from "@/lib/jobs/ids";
@@ -132,9 +133,11 @@ describe("a user job cannot act as the relayer against system contracts", () => 
     for (const a of [HEARTBEAT, POOL, POOL_V2, EXTRA, ...Object.values(BRADBURY.contracts)]) expect(t.has(a.toLowerCase())).toBe(true);
     expect(t.has(C1)).toBe(false);
     expect(t.has(WEBPROBE)).toBe(false); // presets stay callable, with the job's own id
-    // Nothing configured: fails closed on what is known (both consensus deployments on chain 4221, and
-    // the retired ChainHeartbeat keyed by sender only).
-    const known = new Set([...Object.values(BRADBURY.contracts), ...Object.values(CLARKE.contracts), CHAIN_HEARTBEAT_V1].map((a) => a.toLowerCase()));
+    // Nothing configured: fails closed on what is known (both consensus deployments on chain 4221, the
+    // Clarke Heartbeat, and the retired ChainHeartbeat keyed by sender only).
+    const known = new Set(
+      [...Object.values(BRADBURY.contracts), ...Object.values(CLARKE.contracts), CLARKE_HEARTBEAT_CONTRACT, CHAIN_HEARTBEAT_V1].map((a) => a.toLowerCase())
+    );
     expect(systemTargets({})).toEqual(known);
   });
 

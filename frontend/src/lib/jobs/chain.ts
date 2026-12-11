@@ -6,13 +6,14 @@
 //             carry the fee deposit, lib/genlayer/fees.ts; Studio: 1.x,
 //             legacy addTransaction, lib/genlayer/studio.ts), signed by that
 //             network's relayer key (lib/signer.ts: RELAYER_KEY_STUDIO /
-//             RELAYER_KEY_BRADBURY); the Heartbeat signs with the same key
+//             RELAYER_KEY_BRADBURY; Clarke: RELAYER_KEY_CLARKE, else the Bradbury key);
+//             the Heartbeat signs with the same key
 //   evm       viem on the Bradbury chain RPC: the UptimePool contract
 
 import { createAccount, createClient } from "genlayer-js";
 import { createPublicClient, createWalletClient, defineChain, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { BRADBURY, CHAINS } from "@/lib/chains";
+import { BRADBURY, CHAINS, CLARKE } from "@/lib/chains";
 import { signingKey } from "@/lib/signer";
 import { withFees } from "@/lib/genlayer/fees";
 import { routeDeployment } from "@/lib/genlayer/rpcRoute";
@@ -64,15 +65,15 @@ export function genlayerClient(n: Network): ChainClient {
   // no fees (lib/genlayer/studio.ts).
   if (n === "studio") return studioClient(key) as unknown as ChainClient;
   // Signed txs, fee quotes and gas estimates go to the chain RPC; gen_* stays on the node (rpcRoute.ts).
-  routeDeployment(BRADBURY);
-  // Bradbury deploys/writes carry the fee deposit (lib/genlayer/fees.ts).
+  routeDeployment(n === "clarke" ? CLARKE : BRADBURY);
+  // Bradbury and Clarke deploys/writes carry the fee deposit (lib/genlayer/fees.ts).
   return withFees(createClient({ chain: CHAINS[n].chain, account: createAccount(key) }), n) as unknown as ChainClient;
 }
 
 /** A keyless client for reads and getTransaction (verifying a visitor's "Run now" txs). */
 export function readerClient(n: Network): Pick<ChainClient, "getTransaction" | "readContract"> {
   if (n === "studio") return studioClient() as unknown as ChainClient;
-  routeDeployment(BRADBURY); // eth_* (ConsensusData reads) on the chain RPC (rpcRoute.ts)
+  routeDeployment(n === "clarke" ? CLARKE : BRADBURY); // eth_* (ConsensusData reads) on the chain RPC (rpcRoute.ts)
   return createClient({ chain: CHAINS[n].chain }) as unknown as ChainClient;
 }
 

@@ -13,17 +13,19 @@ import { Ago } from "./Ago";
 import { verdict } from "./verdict";
 import { DataSourceSwitch, DEV_BUILD } from "./DataSourceSwitch";
 import { WINDOWS, type DataSource, type HeartbeatData } from "./types";
+import { HEARTBEAT_LABEL, HEARTBEAT_PAGE, type HeartbeatNet } from "@/lib/heartbeat/networks";
 
 const POLL_MS = 60_000;
 const REPO = "https://github.com/genlayer-foundation/uptime";
 
 // `source` is sent only by the dev-only switch; the server ignores it outside
 // `next dev`, and without it the server picks the default.
-function query(hours: number, source: DataSource | null): string {
-  return `hours=${hours}${source ? `&source=${source}` : ""}`;
+// Bradbury's query carries no network (its URLs are unchanged); others add &network=.
+function query(hours: number, source: DataSource | null, net: HeartbeatNet = "bradbury"): string {
+  return `hours=${hours}${net === "bradbury" ? "" : `&network=${net}`}${source ? `&source=${source}` : ""}`;
 }
 
-function useHeartbeat(hours: number, source: DataSource | null) {
+function useHeartbeat(hours: number, source: DataSource | null, net: HeartbeatNet) {
   const [data, setData] = useState<HeartbeatData | null>(null);
   const [error, setError] = useState<{ message: string; source?: DataSource } | null>(null);
 
@@ -34,7 +36,7 @@ function useHeartbeat(hours: number, source: DataSource | null) {
       ctrl?.abort();
       ctrl = new AbortController();
       try {
-        const res = await fetch(`/api/heartbeat?${query(hours, source)}`, { signal: ctrl.signal, cache: "no-store" });
+        const res = await fetch(`/api/heartbeat?${query(hours, source, net)}`, { signal: ctrl.signal, cache: "no-store" });
         if (!res.ok) {
           // The route explains itself in { error, source } when it can.
           const body = (await res.json().catch(() => null)) as { error?: string; source?: DataSource } | null;
@@ -58,23 +60,25 @@ function useHeartbeat(hours: number, source: DataSource | null) {
       ctrl?.abort();
       clearInterval(id);
     };
-  }, [hours, source]);
+  }, [hours, source, net]);
 
   return { data, error };
 }
 
 const WINDOW_OPTIONS = WINDOWS.map((w) => ({ value: w.hours as number, label: w.label }));
 
-export function HeartbeatDashboard() {
+export function HeartbeatDashboard({ net = "bradbury" }: { net?: HeartbeatNet }) {
   const [hours, setHours] = useState<number>(168);
   const [source, setSource] = useState<DataSource | null>(null);
-  const { data, error } = useHeartbeat(hours, source);
+  const { data, error } = useHeartbeat(hours, source, net);
+  const label = HEARTBEAT_LABEL[net];
+  const other: HeartbeatNet = net === "bradbury" ? "clarke" : "bradbury";
   // Never show one source's numbers under another source's label.
   const shown = data && data.hours === hours && (!source || data.source === source) ? data : null;
   const shownSource = DEV_BUILD ? (error?.source ?? source ?? data?.source) : undefined;
   const loading = !shown && !error;
   const empty = !!shown && Object.values(shown.byKind).every((s) => s.total === 0);
-  const network = data?.network ?? "Bradbury";
+  const network = data?.network ?? label;
   const v = verdict(shown?.runs);
 
   return (
@@ -83,7 +87,7 @@ export function HeartbeatDashboard() {
 
       <PageHeader
         eyebrow="Live example"
-        title="Bradbury Heartbeat."
+        title={`${label} Heartbeat.`}
         lede={`Our own job: five actions every hour on GenLayer Testnet ${network}, with answers we know in advance.`}
       >
         <p className="mt-8 flex items-center gap-3 text-lg font-medium text-foreground sm:text-xl" aria-live="polite">
@@ -124,7 +128,10 @@ export function HeartbeatDashboard() {
           ) : shown ? (
             <span>Heartbeat contract not deployed yet</span>
           ) : null}
-          {shown?.source !== "demo" && <HeartbeatRunNow />}
+          {shown?.source !== "demo" && <HeartbeatRunNow net={net} />}
+          <a className="transition-colors hover:text-foreground" href={HEARTBEAT_PAGE[other]}>
+            Same checks on {HEARTBEAT_LABEL[other]} →
+          </a>
         </div>
       </PageHeader>
 
@@ -144,7 +151,7 @@ export function HeartbeatDashboard() {
       </div>
 
       {error ? (
-        <Alert tone="warn" className="mb-6" title="Bradbury Heartbeat data is unavailable">
+        <Alert tone="warn" className="mb-6" title={`${label} Heartbeat data is unavailable`}>
           {error.message} The page will retry every minute.
         </Alert>
       ) : empty ? (
@@ -175,14 +182,14 @@ export function HeartbeatDashboard() {
         <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-border pt-6 text-xs text-muted">
           <a
             className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"
-            href={`/api/heartbeat?format=rows&${query(hours, DEV_BUILD ? (shownSource ?? null) : null)}`}
+            href={`/api/heartbeat?format=rows&${query(hours, DEV_BUILD ? (shownSource ?? null) : null, net)}`}
           >
             <Database className="h-3.5 w-3.5" aria-hidden />
             Raw data for Grafana →
           </a>
           <a
             className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"
-            href={`${REPO}/blob/main/contracts/heartbeat.py`}
+            href={`${REPO}/blob/main/contracts/src/heartbeat.py`}
             target="_blank"
             rel="noreferrer"
           >

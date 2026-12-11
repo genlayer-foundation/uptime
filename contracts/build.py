@@ -71,10 +71,14 @@ def canary_ts(builds: dict) -> str:
             raise SystemExit(f"canary ({target}) cannot be inlined in a template literal")
         out.append(f"const CANARY_{target.upper()} = `{code}`;")
         out.append("")
-    entries = ", ".join(f"{t}: CANARY_{t.upper()}" for t in builds)
+    # A target serves the Uptime job networks in its `job_networks` (default: its own name).
+    specs = load_targets()
+    entries = ", ".join(
+        f"{n}: CANARY_{t.upper()}" for t in builds for n in specs[t].get("job_networks", [t])
+    )
     out.append(f"export const CANARY_SOURCES: Record<Network, string> = {{ {entries} }};")
     out.append("")
-    out.append("// The Heartbeat runs on Bradbury only.")
+    out.append("// The Bradbury build, which the Heartbeat runner deploys on Bradbury and Clarke alike.")
     out.append("export const CANARY_SOURCE = CANARY_SOURCES.bradbury;")
     return "\n".join(out) + "\n"
 

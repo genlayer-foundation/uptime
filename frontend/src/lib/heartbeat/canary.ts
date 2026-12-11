@@ -51,7 +51,7 @@ class Canary(gl.Contract):
         return self.tick
 `;
 
-export const CANARY_SOURCES: Record<Network, string> = { bradbury: CANARY_BRADBURY, studio: CANARY_STUDIO };
+export const CANARY_SOURCES: Record<Network, string> = { bradbury: CANARY_BRADBURY, clarke: CANARY_BRADBURY, studio: CANARY_STUDIO };
 
-// The Heartbeat runs on Bradbury only.
+// The Bradbury build, which the Heartbeat runner deploys on Bradbury and Clarke alike.
 export const CANARY_SOURCE = CANARY_SOURCES.bradbury;

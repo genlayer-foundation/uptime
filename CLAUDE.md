@@ -2,7 +2,8 @@
 
 Uptime: a paid GEN cron for GenLayer — schedule any call/deploy/read and track
 results. **Bradbury Heartbeat** is ONE example job: a correctness-over-time
-benchmark for the **Bradbury** testnet (five test types every hour, graded
+benchmark for the **Bradbury** testnet (the **Clarke Heartbeat** runs the same checks on
+Clarke, with its own contract, records, job and dashboard: `lib/heartbeat/networks.ts`) (five test types every hour, graded
 ON-CHAIN, served as JSON for its dashboard and for Grafana). "Heartbeat" names
 only that example job, its contract and its code — never the product.
 Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md`.
@@ -61,7 +62,7 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
 - Migrations are append-only `frontend/migrations/NNN_*.sql`, applied by
   `npm run db:migrate`. 001 is the jobs schema, 010 the mailer's, 011 the Heartbeat's results, 012 the self-serve alert settings,
   013 lets the Heartbeat record `write` probes (KV is only a fallback without `DATABASE_URL` or before
-  011 + 013; see README "Store"), 014 indexes manual runs, 015 was the dedicated chain heartbeat's (retired 2026-12-10: it is now an ordinary job with EVM steps; the table is unused).
+  011 + 013; see README "Store"), 014 indexes manual runs, 015 was the dedicated chain heartbeat's (retired 2026-12-10: it is now an ordinary job with EVM steps; the table is unused), 016 adds `heartbeat_probes.network` and lets jobs be on `clarke` (the Heartbeat store applies 016 itself when missing: the production `DATABASE_URL` is readable only by the deployment).
 - **"Run now" is the visitor's, end to end** (`lib/jobs/manual.ts`): their wallet signs and pays,
   the server records a tx only after reading it from the chain (sender, contract, byte-exact
   calldata, age, unused hash). Manual runs (group `manual`) are never billed to the pool, never
@@ -70,6 +71,11 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
   signed by the Bradbury relayer, so `lib/jobs/targets.ts` guards them exactly like GenLayer writes: value 0,
   no system contracts (pools, both consensus deployments, the relayer), ChainHeartbeat only under the job's id.
   The "Testnet Chain Heartbeat" is an ordinary template; the Foundation's copy is a public system job.
+- **Clarke** (`network: "clarke"`) has system jobs only, today the Clarke Heartbeat: `validateJobInput`
+  refuses user jobs there, Run now is blocked, it has no pool and is in no network picker. It signs with
+  `RELAYER_KEY_CLARKE`, else the Bradbury relayer key, pays Bradbury's fee distribution, deploys Bradbury's
+  builds (`targets.json` `job_networks`), and never sends before `assertOverlayOpen(CLARKE)` (a closed
+  overlay = a SKIPPED run). Heartbeat records are per network (`storeFor(net)`); KV is Bradbury's only.
 - **UptimePool v2** (`contracts/evm/src/UptimePoolV2.sol`, community pools) is switched on by
   `UPTIME_POOL_V2_BRADBURY` alone; unset = v1 everywhere and the backing UI hidden.
 

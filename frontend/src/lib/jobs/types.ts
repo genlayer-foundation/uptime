@@ -21,7 +21,9 @@
 // "result.ok"); a run passes when every step succeeded and every assertion
 // on a step of that run holds.
 
-export type Network = "studio" | "bradbury";
+// "clarke" (GenLayer Clarke, the second consensus deployment on chain 4221) runs system jobs
+// only for now (the Clarke Heartbeat): user jobs are refused there (spec.ts).
+export type Network = "studio" | "bradbury" | "clarke";
 
 export type Schedule = { everyMinutes?: number; cron?: string }; // min 5 min
 

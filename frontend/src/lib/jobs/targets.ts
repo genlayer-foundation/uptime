@@ -15,6 +15,7 @@
 
 import { BRADBURY, CLARKE } from "@/lib/chains";
 import { parseWalletList } from "./allowlist";
+import { CLARKE_HEARTBEAT_CONTRACT } from "@/lib/heartbeat/networks";
 import { CHAIN_HEARTBEAT_CONTRACT, CHAIN_HEARTBEAT_V1 } from "./presets";
 import type { Step } from "./types";
 
@@ -28,6 +29,7 @@ type Env = Record<string, string | undefined>;
 const SYSTEM_ENV = [
   "HEARTBEAT_CONTRACT",
   "NEXT_PUBLIC_HEARTBEAT_CONTRACT",
+  "HEARTBEAT_CONTRACT_CLARKE",
   "UPTIME_POOL_BRADBURY",
   "NEXT_PUBLIC_UPTIME_POOL_BRADBURY",
   "UPTIME_POOL_V2_BRADBURY",
@@ -47,8 +49,9 @@ function listed(names: string[], env: Env): Set<string> {
  */
 export function systemTargets(env: Env = process.env): Set<string> {
   const out = listed(SYSTEM_ENV, env);
-  // Both consensus deployments on chain 4221, and the retired ChainHeartbeat that is keyed by sender only.
-  for (const a of [...Object.values(BRADBURY.contracts), ...Object.values(CLARKE.contracts), CHAIN_HEARTBEAT_V1]) {
+  // Both consensus deployments on chain 4221, the Clarke Heartbeat, and the retired ChainHeartbeat
+  // that is keyed by sender only.
+  for (const a of [...Object.values(BRADBURY.contracts), ...Object.values(CLARKE.contracts), CLARKE_HEARTBEAT_CONTRACT, CHAIN_HEARTBEAT_V1]) {
     out.add(a.toLowerCase());
   }
   for (const a of parseWalletList(env.UPTIME_BLOCKED_TARGETS)) out.add(a);

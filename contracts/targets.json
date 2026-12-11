@@ -1,10 +1,15 @@
 {
-  "_doc": "One entry per network GenVM. contracts/build.py writes contracts/build/<target>/<name>.py from contracts/src/<name>.py: header pinned to `runner`, then `rewrites` (regex -> replacement, in order), then fails if a `forbid` string is left. A GenVM bump = change `runner`/`genvm`, rebuild, run contracts/verify.sh. See contracts/README.md.",
+  "_doc": "One entry per network GenVM. contracts/build.py writes contracts/build/<target>/<name>.py from contracts/src/<name>.py: header pinned to `runner`, then `rewrites` (regex -> replacement, in order), then fails if a `forbid` string is left. A GenVM bump = change `runner`/`genvm`, rebuild, run contracts/verify.sh. See contracts/README.md. `job_networks`: the Uptime job networks a target's build serves (default: the target's name); Clarke runs the Bradbury build (same GenVM, checked 2026-12-11).",
   "targets": {
     "bradbury": {
       "networks": [
         "testnetBradbury",
+        "testnetClarke",
         "studio-next"
+      ],
+      "job_networks": [
+        "bradbury",
+        "clarke"
       ],
       "runner": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0",
       "genvm": "v0.6.0-rc17",

@@ -8,6 +8,11 @@ A paid cron for GenLayer: schedule any call, deploy or read, pay for it in GEN, 
 
 ## Example job: Bradbury Heartbeat
 
+The same checks also run on **Clarke** (the second consensus deployment on chain 4221) as the
+**Clarke Heartbeat**: its own `heartbeat.py` deployment (`0x6F6b…5A2B`), hourly at :30, at
+[`/examples/clarke-heartbeat`](https://uptime.genlayer.foundation/examples/clarke-heartbeat) and
+`/api/heartbeat?network=clarke`. Everything below describes Bradbury's and applies to both.
+
 The first job running on Uptime is **Bradbury Heartbeat**. Every hour it runs five test types against GenLayer's **Bradbury** testnet, each one way real contracts depend on the network. It is also built to appeal one answer every fifth hour; the dashboard counts the appeals actually sent. When a type goes red, that capability is broken for real contracts. Prompts and the answer key are constants in `contracts/src/heartbeat.py`, which grades every answer itself. Dashboard: `/examples/bradbury-heartbeat`.
 
 ## What a tick does
@@ -48,11 +53,12 @@ Vercel cron  */5 * * * *   /api/cron/dispatch    submit this tick's txs (hourly 
 Vercel cron  */10 * * * *  /api/cron/reconcile   read decided txs, copy on-chain grades, fire due appeals,
                                                  finalize canaries
                              │
-                           Postgres  heartbeat_probes, heartbeat_state  (migrations/011_heartbeat.sql + 013_heartbeat_write.sql)
+                           Postgres  heartbeat_probes, heartbeat_state  (migrations/011_heartbeat.sql + 013_heartbeat_write.sql;
+                                     016 adds the network column: Clarke's rows and its 'tick:clarke' counter)
                              │
 public                     /api/heartbeat                    summary + hourly series + runs (passed / failed / missed on our side) + latest run
                            /api/heartbeat?format=rows        flat rows for Grafana (Infinity)
-                           /examples/bradbury-heartbeat      dashboard
+                           /examples/bradbury-heartbeat      dashboard (/examples/clarke-heartbeat, ?network=clarke: Clarke's)
 ```
 
 Time to decision comes from the chain's own `createdTimestamp` → `lastVoteTimestamp`, so the reconcile cadence affects freshness, not precision. Time to FINALIZED (canaries only) has no chain timestamp: it is measured when reconcile first sees FINALIZED, so its resolution is the 10-minute reconcile cadence.

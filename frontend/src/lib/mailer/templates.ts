@@ -60,7 +60,11 @@ export function failureReason(run: AlertRun): string {
   return "an assertion failed";
 }
 
-const NETWORK_TEXT: Record<Network, string> = { studio: "GenLayer Studio", bradbury: "GenLayer Testnet Bradbury" };
+const NETWORK_TEXT: Record<Network, string> = {
+  studio: "GenLayer Studio",
+  bradbury: "GenLayer Testnet Bradbury",
+  clarke: "GenLayer Testnet Clarke",
+};
 
 // ---- HTML frame -------------------------------------------------------------
 // Email-safe: tables, inline styles, a system font stack (no webfonts), the

@@ -56,6 +56,7 @@ describe.skipIf(!url)("Heartbeat store on Postgres", () => {
     if (r.status !== 0) throw new Error(r.stderr);
     expect(r.stdout).toMatch(/applied 011_heartbeat\.sql/);
     expect(r.stdout).toMatch(/applied 013_heartbeat_write\.sql/);
+    expect(r.stdout).toMatch(/applied 016_heartbeat_network\.sql/);
   });
 
   it("stores every kind, write included, and counts ticks from 1", async () => {
@@ -137,5 +138,48 @@ describe.skipIf(!url)("Heartbeat store on Postgres", () => {
     ]);
     expect(rows[0].time).toBe(win[0].submittedAt * 1000);
     expect(rows.at(-1).tx).toBe(win.at(-1)!.txHash ?? "");
+  });
+
+  it("keeps Clarke apart: own ticks, own pending and results, no id clash with Bradbury's", async () => {
+    await getPoolTruncate();
+    const { storeFor } = await import("@/lib/heartbeat/store");
+    const b = storeFor("bradbury");
+    const c = storeFor("clarke");
+    const bTick = await b.nextTick();
+    expect(await c.nextTick()).toBe(1);
+    expect(await c.nextTick()).toBe(2);
+    expect(await b.nextTick()).toBe(bTick + 1);
+    // The same record id on both networks: two rows.
+    const same = rec({ id: "7:llm:r1-extract", tick: 7, kind: "llm", type: "web", qid: "r1-extract" });
+    expect(await b.claim(same)).toBe(true);
+    expect(await c.claim(same)).toBe(true);
+    expect(await c.claim(same)).toBe(false);
+    await c.resolve({ ...same, status: "ACCEPTED", grade: "correct" });
+    expect((await b.getPending()).map((x) => x.id)).toEqual([same.id]);
+    expect(await c.getPending()).toEqual([]);
+    expect(await b.getResults(0)).toEqual([]);
+    expect(await c.getResults(0)).toEqual([{ ...same, status: "ACCEPTED", grade: "correct" }]);
+    const { GET } = await import("@/app/api/heartbeat/route");
+    const body = await (await GET(new Request("http://localhost/api/heartbeat?hours=2160&network=clarke"))).json();
+    expect(body).toMatchObject({ network: "Clarke", explorerUrl: "https://scan.clarke.genlayer.com" });
+    expect(body.recent.map((r: ProbeRecord) => r.id)).toEqual([same.id]);
+    await getPoolTruncate();
+  });
+
+  it("applies migration 016 itself when the network column is missing (production has no migrate path)", async () => {
+    const { getPool } = await import("@/lib/jobs/db");
+    const pgStore = await import("@/lib/heartbeat/store-pg");
+    await getPool().query(
+      "ALTER TABLE heartbeat_probes DROP COLUMN network; DELETE FROM schema_migrations WHERE name = '016_heartbeat_network.sql'"
+    );
+    pgStore.resetPgStoreCache();
+    // Two instances racing: both succeed, the column comes back once.
+    expect(await Promise.all([pgStore.pgReady(), (pgStore.resetPgStoreCache(), pgStore.pgReady())])).toEqual([true, true]);
+    const cols = await getPool().query(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'heartbeat_probes' AND column_name = 'network'"
+    );
+    expect(cols.rowCount).toBe(1);
+    const m = await getPool().query("SELECT 1 FROM schema_migrations WHERE name = '016_heartbeat_network.sql'");
+    expect(m.rowCount).toBe(1);
   });
 });

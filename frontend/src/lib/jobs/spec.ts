@@ -155,6 +155,8 @@ export function validateAssertions(raw: unknown, steps: Step[]): Assertion[] {
 
 export function validateJobInput(body: Record<string, unknown>): JobInput {
   const network = body.network;
+  // Clarke has system jobs only (the Clarke Heartbeat): no pool, no Run now, no wizard.
+  if (network === "clarke") fail("Clarke runs the Foundation's Clarke Heartbeat only for now: use studio or bradbury");
   if (network !== "studio" && network !== "bradbury") fail("network must be studio or bradbury");
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
   if (!name) fail("name is required");
