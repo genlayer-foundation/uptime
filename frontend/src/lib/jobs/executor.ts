@@ -26,6 +26,9 @@ import {
   toCalldata, VALUE_REFUSED, type Group,
 } from "./spec";
 import type { Job, Network, Run, Step, StepRun } from "./types";
+import { checkGroupsOf, runGroups, stepOutcome } from "./scoring";
+import { HEARTBEAT_GROUPS } from "@/lib/heartbeat/groups";
+import { POOL } from "@/lib/heartbeat/probes";
 
 export const RUN_TIMEOUT_SEC = 6 * 3600;
 /** How long dispatch waits for an EVM call's receipt before leaving it to reconcile. */
@@ -63,6 +66,13 @@ export interface ExecutorDeps {
   // alert, a pass may send the recovery email). Must not throw.
   onRunDecided?: (job: Job, run: Run, consecutiveFailures: number) => Promise<void>;
   budgetMs?: number;
+}
+
+/** Save a step run, scoring it once decided (scoring.ts: ok / fail / ours). */
+async function saveStep(deps: Pick<ExecutorDeps, "repo">, job: Pick<JobRow, "assertions">, runId: string, sr: StepRunRow): Promise<void> {
+  if (sr.status === "PENDING") delete sr.outcome;
+  else sr.outcome = stepOutcome(sr, job.assertions);
+  await deps.repo.saveStepRun(runId, sr);
 }
 
 function errMsg(e: unknown): string {
@@ -194,7 +204,7 @@ async function runDecided(deps: ExecutorDeps, job: JobRow, runId: string) {
   try {
     const run = await deps.repo.getRun(runId);
     if (!run || run.state !== "DONE") return;
-    await deps.onRunDecided(toJob(job), toPublicRun(run), await deps.repo.consecutiveFailures(job.id));
+    await deps.onRunDecided(toJob(job), toPublicRun(run, job), await deps.repo.consecutiveFailures(job.id));
   } catch {
     // alerts never break the scheduler
   }
@@ -258,7 +268,7 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
         Object.assign(sr, { status: "ERROR", error: errMsg(e), resolvedAt: now() });
         return saveAndFinish(deps, job, run, sr);
       }
-      await deps.repo.saveStepRun(run.id, sr);
+      await saveStep(deps, job, run.id, sr);
       run.steps.push(sr);
       continue;
     }
@@ -272,7 +282,7 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
         Object.assign(sr, { status: "ERROR", error: errMsg(e), resolvedAt: now() });
         return saveAndFinish(deps, job, run, sr);
       }
-      await deps.repo.saveStepRun(run.id, sr);
+      await saveStep(deps, job, run.id, sr);
       run.steps.push(sr);
       continue;
     }
@@ -310,13 +320,13 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
       if (!receipt) {
         // Not mined yet: reconcile reads the receipt and carries on from here.
         sr.result = sent.baseFeePerGas != null ? { baseFeeGwei: gweiOf(sent.baseFeePerGas) } : undefined;
-        await deps.repo.saveStepRun(run.id, sr);
+        await saveStep(deps, job, run.id, sr);
         await deps.repo.updateRun(run.id, { cursor: i });
         return;
       }
       measureEvm(sr, receipt, { inclusionMs: Date.now() - t, baseFeePerGas: sent.baseFeePerGas }, now());
       if (sr.status !== "ACCEPTED") return saveAndFinish(deps, job, run, sr);
-      await deps.repo.saveStepRun(run.id, sr);
+      await saveStep(deps, job, run.id, sr);
       run.steps.push(sr);
       continue;
     }
@@ -341,7 +351,7 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
       Object.assign(sr, { status: "SUBMIT_FAILED", error: errMsg(e), resolvedAt: now() });
       return saveAndFinish(deps, job, run, sr);
     }
-    await deps.repo.saveStepRun(run.id, sr);
+    await saveStep(deps, job, run.id, sr);
     await deps.repo.updateRun(run.id, { cursor: i });
     return; // wait for consensus; reconcile continues from here
   }
@@ -349,7 +359,7 @@ export async function advance(deps: ExecutorDeps, job: JobRow, group: Group, run
 }
 
 async function saveAndFinish(deps: ExecutorDeps, job: JobRow, run: RunRow, sr: StepRunRow) {
-  await deps.repo.saveStepRun(run.id, sr);
+  await saveStep(deps, job, run.id, sr);
   run.steps.push(sr);
   await finish(deps, job, run, sr.error ?? null);
 }
@@ -468,7 +478,7 @@ export async function reconcile(deps: ExecutorDeps, limit = 200): Promise<Reconc
         }
         rep.decided++;
         progressed = true;
-        await repo.saveStepRun(run.id, sr);
+        await saveStep(deps, job, run.id, sr);
         if (!OK_STATUSES.has(sr.status) || sr.error) failed = sr;
         continue;
       }
@@ -479,7 +489,9 @@ export async function reconcile(deps: ExecutorDeps, limit = 200): Promise<Reconc
       } catch (e) {
         readErr = errMsg(e);
       }
-      if (!tx || !measure(sr, tx, cost)) {
+      // Appealed on failure: wait for the appeal's own round (more rounds than before it).
+      const waitingAppeal = !!tx && !!sr.appeal && !sr.appeal.error && !appealDecided(sr, tx);
+      if (!tx || waitingAppeal || !measure(sr, tx, cost)) {
         if (deps.nowSec() - (sr.submittedAt ?? run.startedAt) > RUN_TIMEOUT_SEC) {
           Object.assign(sr, { status: "TIMEOUT", error: readErr ?? "no decision after 6h", resolvedAt: deps.nowSec() });
         } else {
@@ -487,9 +499,15 @@ export async function reconcile(deps: ExecutorDeps, limit = 200): Promise<Reconc
           continue;
         }
       }
+      if (sr.appeal?.bondWei) sr.gasWei = (BigInt(sr.gasWei ?? 0) + (job.system ? BigInt(0) : BigInt(sr.appeal.bondWei))).toString();
+      if (!manual && tx && (await maybeAppeal(deps, client, job, run.id, sr, tx))) {
+        await saveStep(deps, job, run.id, sr);
+        rep.pending++;
+        continue;
+      }
       rep.decided++;
       progressed = true;
-      await repo.saveStepRun(run.id, sr);
+      await saveStep(deps, job, run.id, sr);
       if (!OK_STATUSES.has(sr.status) || sr.error) failed = sr;
     }
     if (!progressed) continue;
@@ -538,6 +556,118 @@ export async function reconcile(deps: ExecutorDeps, limit = 200): Promise<Reconc
 }
 
 // ---------------------------------------------------------------------------
+// Appeal on failure (a write step's `appealOnFailure`): when its tx ends with no majority or a
+// timeout, appeal it once, while the decision is still open (before FINALIZED). The step stays
+// PENDING until the appeal's round is decided; its first try is kept in `firstOutcome`. The bond
+// is part of the step's cost (charged to the job's pool like its other transactions).
+
+/** Stored statuses an appeal on failure is filed on: decided, not finalized, and not a pass. */
+export const APPEAL_ON = new Set(["UNDETERMINED", "LEADER_TIMEOUT", "VALIDATORS_TIMEOUT"]);
+
+/** True once the appealed tx has a decided round after the appeal, or is final. */
+export function appealDecided(sr: StepRunRow, tx: ChainTx): boolean {
+  const chain = String(tx.statusName ?? tx.status ?? "");
+  if (chain === "FINALIZED") return true;
+  return Number(tx.numOfRounds ?? 0) > (sr.appeal?.rounds ?? 0) && stepStatus(chain, consensusOutcome(tx)) !== null;
+}
+
+function appealsOnFailure(job: Pick<JobRow, "steps">, stepId: string): boolean {
+  const step = job.steps.find((x) => x.id === stepId);
+  return step?.kind === "write" && step.appealOnFailure === true;
+}
+
+/**
+ * `sr` was just measured from `tx`. If its step appeals on failure and it failed in an appealable
+ * way, file the appeal and mark it pending again: true = now waiting on the appeal. A refused
+ * appeal is recorded (`appeal.error`) and the failure stands.
+ */
+export async function maybeAppeal(
+  deps: Pick<ExecutorDeps, "nowSec" | "repo">,
+  client: ChainClient,
+  job: Pick<JobRow, "steps" | "assertions">,
+  runId: string,
+  sr: StepRunRow,
+  tx: ChainTx
+): Promise<boolean> {
+  if (sr.kind !== "write" || sr.appeal || !sr.txHash || !appealsOnFailure(job, sr.stepId)) return false;
+  if (sr.status !== "UNDETERMINED" && sr.status !== "TIMEOUT") return false;
+  const chain = String(tx.statusName ?? tx.status ?? "");
+  const first = stepOutcome(sr, job.assertions);
+  const at = deps.nowSec();
+  if (!APPEAL_ON.has(chain)) {
+    sr.firstOutcome = first;
+    sr.appeal = { at, status: chain, error: chain === "FINALIZED" ? "already finalized: too late to appeal" : `not appealable in status ${chain}` };
+    return false;
+  }
+  // One appeal per step run, whoever sees the failure first (reconcile and the watch overlap):
+  // the claim is atomic and taken BEFORE the bond is sent.
+  if (!(await deps.repo.claimAppeal(runId, sr.idx, at))) return false;
+  try {
+    if (!client.getMinAppealBond || !client.appealTransaction) throw new Error("appeals are not supported on this network");
+    const bond = await client.getMinAppealBond({ txId: sr.txHash as `0x${string}` });
+    await client.appealTransaction({ txId: sr.txHash as `0x${string}`, value: bond });
+    sr.firstOutcome = first;
+    sr.appeal = { at, rounds: Number(tx.numOfRounds ?? 0), status: chain, bondWei: bond.toString() };
+    Object.assign(sr, { status: "PENDING", resolvedAt: null });
+    delete sr.error;
+    return true;
+  } catch (e) {
+    sr.firstOutcome = first;
+    sr.appeal = { at, status: chain, error: errMsg(e) };
+    return false;
+  }
+}
+
+/**
+ * The every-minute appeal watch for jobs (/api/cron/appeals): an appeal can only be filed between
+ * a decision and its finalization, about a minute on Bradbury, which the 10-minute reconcile
+ * misses. Reads the pending writes of steps with `appealOnFailure` submitted in the last
+ * `windowSec`, and files the appeal the moment one fails. Never advances a run (reconcile does).
+ * The Heartbeat appeals through its own runner, not here.
+ */
+export async function watchJobAppeals(
+  deps: ExecutorDeps,
+  o: { windowSec?: number; limit?: number } = {}
+): Promise<{ watched: number; appealed: number }> {
+  const windowSec = o.windowSec ?? 30 * 60;
+  const runs = await deps.repo.runningRuns(o.limit ?? 200);
+  const jobs = new Map<string, JobRow | null>();
+  let watched = 0;
+  let appealed = 0;
+  for (const run of runs) {
+    if (run.group === MANUAL_GROUP) continue;
+    const cands = run.steps.filter(
+      (sr) => sr.status === "PENDING" && sr.kind === "write" && !sr.appeal && sr.txHash && deps.nowSec() - (sr.submittedAt ?? 0) <= windowSec
+    );
+    if (cands.length === 0) continue;
+    if (!jobs.has(run.jobId)) jobs.set(run.jobId, await deps.repo.getJob(run.jobId));
+    const job = jobs.get(run.jobId);
+    if (!job || (job.system && job.preset === HEARTBEAT)) continue;
+    const client = deps.clientFor(job.network);
+    for (const sr of cands.filter((x) => appealsOnFailure(job, x.stepId))) {
+      watched++;
+      let tx: ChainTx;
+      try {
+        tx = await client.getTransaction({ hash: sr.txHash as `0x${string}` });
+      } catch {
+        continue;
+      }
+      const probe: StepRunRow = { ...sr };
+      if (!measure(probe, tx, BigInt(0))) continue;
+      if (await maybeAppeal(deps, client, job, run.id, probe, tx)) {
+        // Keep the pending row as it was, plus the appeal: reconcile measures the final round.
+        await saveStep(deps, job, run.id, { ...sr, firstOutcome: probe.firstOutcome, appeal: probe.appeal });
+        appealed++;
+      } else if (probe.appeal) {
+        // Refused or too late: record why; reconcile settles the failure.
+        await saveStep(deps, job, run.id, { ...sr, firstOutcome: probe.firstOutcome, appeal: probe.appeal });
+      }
+    }
+  }
+  return { watched, appealed };
+}
+
+// ---------------------------------------------------------------------------
 // Manual runs ("Run now", lib/jobs/manual.ts): finished without alerts, since a
 // visitor's run must never send the owner email nor be charged to the pool.
 
@@ -564,7 +694,19 @@ export async function abandonManual(deps: Pick<ExecutorDeps, "repo" | "nowSec">,
 // ---------------------------------------------------------------------------
 // Bradbury Heartbeat, our public example job.
 
-const HB_STEP: Record<string, string> = { deploy: "canary", write: "bump", fetch: "status", llm: "probe", appeal: "appeal" };
+// A tick's records as the job's checks: one step per probe id (lib/heartbeat/groups.ts).
+const HB_STEP: Record<string, string> = { deploy: "canary", write: "bump", fetch: "status", appeal: "appeal" };
+const hbStepId = (p: { kind: string; qid?: string }) => (p.kind === "llm" && p.qid ? p.qid : (HB_STEP[p.kind] ?? p.kind));
+
+/** The Heartbeat job's steps: what one tick does, one step per check (the probes rotate, 2 a tick). */
+export function heartbeatSteps(contract: string): Step[] {
+  return [
+    { id: "canary", kind: "deploy", preset: "canary", args: ["{{slot}}"] },
+    { id: "bump", kind: "write", contract, method: "bump", args: ["{{slot}}"], appealOnFailure: true },
+    { id: "status", kind: "write", contract, method: "probe_status", args: ["{{slot}}"], appealOnFailure: true },
+    ...POOL.map((p): Step => ({ id: p.id, kind: "write", contract, method: "probe", args: ["{{slot}}", p.id], appealOnFailure: true })),
+  ];
+}
 
 async function dispatchHeartbeat(deps: ExecutorDeps, job: JobRow, group: Group, slot: number) {
   const run = await deps.repo.createRun({ id: newId(), jobId: job.id, group: group.key, scheduledFor: slot, state: "RUNNING", cursor: group.steps.length });
@@ -589,9 +731,9 @@ async function dispatchHeartbeat(deps: ExecutorDeps, job: JobRow, group: Group, 
     let idx = 0;
     for (const p of probes) {
       const failed = p.status === "SUBMIT_FAILED" || !p.txHash;
-      await deps.repo.saveStepRun(run.id, {
+      await saveStep(deps, job, run.id, {
         idx: idx++,
-        stepId: HB_STEP[p.kind] ?? p.kind,
+        stepId: hbStepId(p),
         kind: "probe",
         status: failed ? "SUBMIT_FAILED" : "PENDING",
         txHash: p.txHash,
@@ -624,10 +766,13 @@ export async function ensureHeartbeatJob(
     // The contract comes from env (HEARTBEAT_CONTRACT). After a redeploy, e.g.
     // on a new consensus deployment, the stored steps follow it, so the public
     // job page never shows a retired address. The runs themselves always used env.
-    const stale = found.steps.some((s) => s.kind === "write" && s.contract.toLowerCase() !== contract.toLowerCase());
-    if (!stale) return found;
-    const steps = found.steps.map((s) => (s.kind === "write" ? { ...s, contract } : s));
-    return (await repo.updateJob(found.id, { steps })) ?? found;
+    // The steps and check groups follow the code too (one step per probe since 017).
+    const steps = heartbeatSteps(contract);
+    // Addresses compare without case (env may carry either).
+    const norm = (x: Step[]) => JSON.stringify(x.map((st) => ("contract" in st ? { ...st, contract: st.contract.toLowerCase() } : st)));
+    const same = norm(found.steps) === norm(steps) && JSON.stringify(found.checkGroups) === JSON.stringify(HEARTBEAT_GROUPS);
+    if (same) return found;
+    return (await repo.updateJob(found.id, { steps, checkGroups: HEARTBEAT_GROUPS })) ?? found;
   }
   const schedule = { everyMinutes: 60 };
   const id = newId();
@@ -641,13 +786,9 @@ export async function ensureHeartbeatJob(
     network: net,
     preset: HEARTBEAT,
     schedule,
-    steps: [
-      { id: "canary", kind: "deploy", preset: "canary", args: ["{{slot}}"] },
-      { id: "bump", kind: "write", contract, method: "bump", args: ["{{slot}}"] },
-      { id: "status", kind: "write", contract, method: "probe_status", args: ["{{slot}}"] },
-      { id: "probe", kind: "write", contract, method: "probe", args: ["{{slot}}", "<rotating probe id>"] },
-    ],
+    steps: heartbeatSteps(contract),
     assertions: [],
+    checkGroups: HEARTBEAT_GROUPS,
     state: "active",
     system: true,
     public: true,
@@ -685,20 +826,25 @@ export async function ensureChainHeartbeatJob(repo: Repo, owner: string | null, 
 
 // ---------------------------------------------------------------------------
 
-export function toPublicRun(r: RunRow): Run {
-  const steps: StepRun[] = r.steps
-    .slice()
-    .sort((a, b) => a.idx - b.idx)
-    .map((s) => ({
-      stepId: s.stepId,
-      status: s.status,
-      ...(s.txHash ? { txHash: s.txHash } : {}),
-      ...(s.result !== undefined ? { result: s.result } : {}),
-      ...(s.timeToAcceptedMs !== undefined ? { timeToAcceptedMs: s.timeToAcceptedMs } : {}),
-      ...(s.gasWei ? { gasGen: formatEther(BigInt(s.gasWei)) } : {}),
-      ...(s.error ? { error: s.error } : {}),
-    }));
-  if (r.state === "SKIPPED" && steps.length === 0 && r.error) {
+/** A run as the API shows it. Given its job, each check group's roll-up too (scoring.ts). */
+export function toPublicRun(r: RunRow, job?: Pick<JobRow, "steps" | "checkGroups" | "assertions"> | null): Run {
+  const sorted = r.steps.slice().sort((a, b) => a.idx - b.idx);
+  const steps: StepRun[] = sorted.map((s) => ({
+    stepId: s.stepId,
+    status: s.status,
+    ...(s.txHash ? { txHash: s.txHash } : {}),
+    ...(s.result !== undefined ? { result: s.result } : {}),
+    ...(s.timeToAcceptedMs !== undefined ? { timeToAcceptedMs: s.timeToAcceptedMs } : {}),
+    ...(s.gasWei ? { gasGen: formatEther(BigInt(s.gasWei)) } : {}),
+    ...(s.error ? { error: s.error } : {}),
+    ...(s.status !== "PENDING" ? { outcome: s.outcome ?? stepOutcome(s, job?.assertions ?? []) } : {}),
+    ...(s.firstOutcome ? { firstOutcome: s.firstOutcome } : {}),
+    ...(s.appeal && s.appeal.status !== "claimed"
+      ? { appealed: { at: new Date(s.appeal.at * 1000).toISOString(), ...(s.appeal.error ? { error: s.appeal.error } : {}) } }
+      : {}),
+  }));
+  const skippedOnly = r.state === "SKIPPED" && steps.length === 0;
+  if (skippedOnly && r.error) {
     // A slot the gate refused: one ERROR line so the history shows why.
     steps.push({ stepId: r.group, status: "ERROR", error: `skipped: ${r.error}` });
   }
@@ -706,5 +852,8 @@ export function toPublicRun(r: RunRow): Run {
     id: r.id, jobId: r.jobId, startedAt: new Date(r.startedAt * 1000).toISOString(), steps, pass: r.pass,
     ...(r.state === "SKIPPED" ? { skipped: r.error ?? "skipped", ...(r.meta?.unfunded === true ? { unfunded: true } : {}) } : {}),
     ...(r.group === MANUAL_GROUP && typeof r.meta?.runner === "string" ? { manual: { by: r.meta.runner } } : {}),
+    ...(job && !skippedOnly && sorted.length
+      ? { groups: runGroups(checkGroupsOf(job), sorted.map((s) => ({ stepId: s.stepId, outcome: s.status === "PENDING" ? "pending" : (s.outcome ?? stepOutcome(s, job.assertions)) }))) }
+      : {}),
   };
 }

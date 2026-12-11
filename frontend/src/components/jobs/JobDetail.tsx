@@ -16,7 +16,9 @@ import { dateTime, download, pct, passRate, runLatencyMs, runsSince, seconds, sh
 import { describeSchedule, nextRun } from "./schedule";
 import { RunCharts } from "./RunCharts";
 import { RunCalendar } from "./RunCalendar";
-import type { DayCount } from "@/lib/jobs/calendar";
+import { GroupCalendar, GroupScores } from "./CheckGroups";
+import type { JobCalendar } from "@/lib/jobs/client";
+import { HEARTBEAT_GROUP_NOTES } from "@/lib/heartbeat/groups";
 import { PoolPanel } from "./PoolPanel";
 import { RunNow } from "./RunNow";
 import { Backers } from "./Backers";
@@ -48,7 +50,7 @@ export function JobDetail({ id }: { id: string }) {
   // Never-started Bradbury job: can its pool already cover a run? (Draft vs Ready)
   const [funded, setFunded] = useState<boolean | null>(null);
   // The calendar's per-day counts (12 months, from the database; the runs list covers far less).
-  const [calendar, setCalendar] = useState<{ days: DayCount[] | null; error: string | null }>({ days: null, error: null });
+  const [calendar, setCalendar] = useState<{ data: Awaited<ReturnType<typeof jobsApi.calendar>> | null; error: string | null }>({ data: null, error: null });
 
   const load = useCallback(async () => {
     try {
@@ -56,9 +58,9 @@ export function JobDetail({ id }: { id: string }) {
       setJob(j);
       setRuns(r);
       jobsApi
-        .listDays(id)
-        .then((days) => setCalendar({ days, error: null }))
-        .catch(() => setCalendar((c) => ({ days: c.days, error: c.days ? null : "Daily history is unavailable right now" })));
+        .calendar(id)
+        .then((data) => setCalendar({ data, error: null }))
+        .catch(() => setCalendar((c) => ({ data: c.data, error: c.data ? null : "Daily history is unavailable right now" })));
       if (j.state === "draft" && j.poolId) {
         const p = await readPool(j.poolId).catch(() => null);
         setFunded(!!p && !p.paused && p.owner.toLowerCase() === j.owner.toLowerCase() && p.availableToSchedulerWei > BigInt(0));
@@ -243,7 +245,23 @@ export function JobDetail({ id }: { id: string }) {
             <Stat label="Time to accepted p50" value={seconds(p50)} sub="slowest step per run" empty={p50 == null} />
             <Stat label="Next run" value={notRunning ?? (next ? timeUntil(next, now) : "—")} sub={next ? dateTime(next) : undefined} empty={!next} />
           </CardGrid>
-          <RunCalendar days={calendar.days} loading={!calendar.days && !calendar.error} error={calendar.error} />
+          {job.checkGroups?.length && calendar.data?.scores ? (
+            <GroupScores
+              scores={calendar.data.scores[String(days) as keyof JobCalendar["scores"] & string] ?? null}
+              notes={job.preset === "heartbeat" ? HEARTBEAT_GROUP_NOTES : undefined}
+              window={days === 1 ? "last 24h" : `last ${days} days`}
+            />
+          ) : null}
+          {calendar.data?.groupDays || !calendar.data ? (
+            <GroupCalendar
+              groups={calendar.data?.groups ?? null}
+              days={calendar.data?.groupDays ?? null}
+              loading={!calendar.data && !calendar.error}
+              error={calendar.error}
+            />
+          ) : (
+            <RunCalendar days={calendar.data.days} loading={false} error={calendar.error} />
+          )}
           <RunCharts runs={windowRuns} />
         </div>
 
@@ -284,6 +302,8 @@ export function JobDetail({ id }: { id: string }) {
                       <span className="font-mono">{s.id}</span>
                       <Badge>{s.kind}</Badge>
                       {s.schedule && <Badge tone="purple">{describeSchedule(s.schedule)}</Badge>}
+                    {s.kind === "write" && s.appealOnFailure && <Badge>appeals on failure</Badge>}
+                    {job.checkGroups?.length ? <Badge>{job.checkGroups.find((g) => g.steps.includes(s.id))?.name ?? "no group"}</Badge> : null}
                     </p>
                     <code className="break-all text-xs text-muted">
                       {s.kind === "evm-write" || s.kind === "evm-read"

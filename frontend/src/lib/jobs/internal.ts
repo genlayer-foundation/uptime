@@ -2,7 +2,7 @@
 // and are what the API returns; these carry what only the backend needs.
 
 import type { ScheduleRow } from "./schedule";
-import type { Assertion, Job, JobLifecycle, Network, Schedule, Step, StepRun } from "./types";
+import type { Assertion, CheckGroup, CheckOutcome, Job, JobLifecycle, Network, Schedule, Step, StepRun } from "./types";
 
 // state_reason on an ACTIVE job means the scheduler is skipping its runs
 // because the pool cannot cover the next one (set and cleared by the executor).
@@ -23,6 +23,7 @@ export interface JobRow {
   schedule: Schedule;
   steps: Step[];
   assertions: Assertion[];
+  checkGroups: CheckGroup[] | null; // null = the default group (scoring.ts)
   state: JobState;
   stateReason: string | null;
   system: boolean;
@@ -43,6 +44,7 @@ export interface NewJob {
   schedule: Schedule;
   steps: Step[];
   assertions: Assertion[];
+  checkGroups?: CheckGroup[] | null;
   state: JobState;
   system?: boolean;
   public?: boolean;
@@ -62,6 +64,10 @@ export interface StepRunRow extends StepRun {
   votes?: { agree: number; disagree: number; timeout: number; other: number };
   gasWei?: string;
   chainStatus?: string; // raw statusName, e.g. LEADER_TIMEOUT
+  outcome?: CheckOutcome; // set when decided (scoring.stepOutcome)
+  firstOutcome?: CheckOutcome; // set when appealed on failure: the first try's outcome
+  // appealOnFailure: filed at `at` (unix s) when the tx had `rounds` rounds; `error` = refused
+  appeal?: { at: number; rounds?: number; status?: string; error?: string; bondWei?: string };
 }
 
 export interface RunRow {
@@ -87,6 +93,7 @@ export function toJob(j: JobRow): Job {
     schedule: j.schedule,
     steps: j.steps,
     assertions: j.assertions,
+    ...(j.checkGroups?.length ? { checkGroups: j.checkGroups } : {}),
     // Bradbury and Clarke jobs draw on a pool (the same pool contract); Studio has none.
     poolId: j.network === "bradbury" || j.network === "clarke" ? j.poolId : undefined,
     paused: j.state !== "active",

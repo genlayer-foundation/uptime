@@ -18,17 +18,30 @@
 //
 // Every tick: canary deploy, bump(tick), probe_status(tick) (F0), and 2 of
 // the 9 rotating probes (probes.ts rotation). Every 5th tick the first
-// rotating probe is appealed once decided, whatever its status.
+// rotating probe is appealed once decided, whatever its status (the benchmark
+// appeal). And every probe but the deploy that ends with no majority or a
+// timeout is appealed once (appeal on failure, `appealOnFailure`): its first
+// try still counts for the score, the appeal shows whether the network
+// recovers (lib/jobs/scoring.ts, lib/heartbeat/groups.ts).
+//
+// A submit that fails BEFORE anything reached the chain is retried once: the
+// signer's pending nonce is read before and after, and only an unchanged nonce
+// (nothing was broadcast) allows the retry, never a gas-spike skip, and never
+// past RETRY_BUDGET_MS into the tick. A consensus failure is never retried.
 
 import {
   getContractAddress,
   getReadClient,
   getWriteClient,
+  heartbeatNetwork,
 } from "@/lib/genlayer/client";
+import { createPublicClient, http } from "viem";
+import { relayerAddress } from "@/lib/jobs/chain";
 import type { TransactionHash } from "genlayer-js/types";
 import { CANARY_SOURCE } from "./canary";
 import type { HeartbeatNet } from "./networks";
 import { appealDue, rotation } from "./probes";
+import { GAS_SPIKE_PREFIX } from "@/lib/genlayer/fees";
 import { storeFor } from "./store";
 import { consensusOutcome, settledStatus } from "@/lib/jobs/spec";
 import type { AppealOutcome, Grade, ProbeRecord, VoteCounts } from "./types";
@@ -50,6 +63,14 @@ const OK = new Set(["ACCEPTED", "FINALIZED", "READY_TO_FINALIZE"]);
 // The STORED status, before finalization: afterwards there is no active
 // decision left to appeal.
 const APPEALABLE = new Set(["ACCEPTED", "UNDETERMINED"]);
+// Appeal on failure: the stored statuses a failed probe is appealed in (not yet finalized).
+const APPEAL_ON_FAILURE = new Set(["UNDETERMINED", "LEADER_TIMEOUT", "VALIDATORS_TIMEOUT"]);
+/** The Heartbeat appeals its failed probes (the jobs' `appealOnFailure`, executor.ts heartbeatSteps). */
+export const HEARTBEAT_APPEAL_ON_FAILURE = true;
+/** A failed submit is retried only this early in the tick (the dispatch route has 60 s). */
+export const RETRY_BUDGET_MS = 25_000;
+/** The appeal watch follows a fresh probe this long for a failure to appeal. */
+export const FAILURE_WATCH_SEC = 30 * 60;
 
 // The slice of genlayer-js the runner uses (fakeable in tests).
 export interface RunnerTx {
@@ -91,6 +112,11 @@ export interface RunnerDeps {
   reader: () => RunnerClient; // view calls only
   store: RunnerStore;
   now: () => number;
+  /** Appeal probes that fail (no majority, timeouts) once. */
+  appealOnFailure?: boolean;
+  /** The signer's pending nonce: a failed submit is retried only if it did not move. Absent = no retry. */
+  nonce?: () => Promise<number>;
+  nowMs?: () => number;
 }
 
 /** The production wiring for one network's Heartbeat (Bradbury unless told otherwise). */
@@ -103,7 +129,18 @@ export function defaultDeps(net: HeartbeatNet = "bradbury"): RunnerDeps {
     reader: () => getReadClient(net) as unknown as RunnerClient,
     store: storeFor(net),
     now: () => Math.floor(Date.now() / 1000),
+    appealOnFailure: HEARTBEAT_APPEAL_ON_FAILURE,
+    nonce: signerNonce(net),
   };
+}
+
+/** The Heartbeat signer's pending nonce on the chain RPC, or undefined (no key: no retry). */
+function signerNonce(net: HeartbeatNet): (() => Promise<number>) | undefined {
+  const address = relayerAddress(net);
+  if (!address) return undefined;
+  const rpc = heartbeatNetwork(net).deployment.chainRpc;
+  const client = createPublicClient({ transport: http(rpc, { timeout: 5_000 }) });
+  return () => client.getTransactionCount({ address: address as `0x${string}`, blockTag: "pending" });
 }
 
 function errMsg(e: unknown): string {
@@ -151,15 +188,35 @@ function send(client: RunnerClient, contract: `0x${string}`, rec: ProbeRecord): 
 
 export async function runTick(deps: RunnerDeps = defaultDeps()): Promise<ProbeRecord[]> {
   const client = deps.client();
+  const nowMs = deps.nowMs ?? Date.now;
+  const t0 = nowMs();
   const tick = await deps.store.nextTick();
   const out = tickPlan(tick, deps.now());
+  const nonce = async () => (deps.nonce ? deps.nonce().catch(() => null) : null);
   for (const rec of out) {
+    const before = await nonce();
     try {
       rec.txHash = await send(client, deps.contract, rec);
       await deps.store.addPending(rec);
+      continue;
     } catch (e) {
-      // A submit that never reached the chain is itself a measurement.
-      Object.assign(rec, { status: "SUBMIT_FAILED", error: errMsg(e), resolvedAt: deps.now() });
+      // Uptime-side, never the network's: retry once, only if provably nothing was broadcast.
+      const msg = errMsg(e);
+      const retry = before !== null && !msg.includes(GAS_SPIKE_PREFIX) && nowMs() - t0 < RETRY_BUDGET_MS && (await nonce()) === before;
+      if (retry) {
+        try {
+          rec.txHash = await send(client, deps.contract, rec);
+          rec.retried = true;
+          await deps.store.addPending(rec);
+          continue;
+        } catch (e2) {
+          Object.assign(rec, { status: "SUBMIT_FAILED", error: `${errMsg(e2)} (retried once; first: ${msg})`.slice(0, 300), resolvedAt: deps.now(), retried: true });
+          await deps.store.resolve(rec);
+          continue;
+        }
+      }
+      // A submit that never reached the chain is itself a measurement (Uptime's side).
+      Object.assign(rec, { status: "SUBMIT_FAILED", error: msg, resolvedAt: deps.now() });
       await deps.store.resolve(rec);
     }
   }
@@ -271,15 +328,16 @@ async function grade(deps: RunnerDeps, rec: ProbeRecord, tx: RunnerTx): Promise<
   }
 }
 
-async function appeal(deps: RunnerDeps, client: RunnerClient, rec: ProbeRecord): Promise<void> {
+async function appeal(deps: RunnerDeps, client: RunnerClient, rec: ProbeRecord, reason: "benchmark" | "failure" = "benchmark"): Promise<void> {
   const ap: ProbeRecord = {
-    id: `${rec.tick}:appeal:${rec.qid}`,
+    id: `${rec.tick}:appeal:${rec.qid ?? rec.kind}`,
     tick: rec.tick,
     kind: "appeal",
     type: rec.type,
-    qid: rec.qid,
+    ...(rec.qid ? { qid: rec.qid } : {}),
     txHash: rec.txHash,
     appealOf: rec.id,
+    appealReason: reason,
     statusBefore: rec.status,
     ...(rec.answer !== undefined ? { answerBefore: rec.answer } : {}),
     ...(rec.grade ? { gradeBefore: rec.grade } : {}),
@@ -460,12 +518,20 @@ export async function runReconcile(
     await done(rec);
 
     if (rec.appealDue && APPEALABLE.has(storedStatus(tx))) await appeal(deps, client, rec);
+    else if (deps.appealOnFailure && APPEAL_ON_FAILURE.has(storedStatus(tx))) await appeal(deps, client, rec, "failure");
   }
 
   return { resolved, pending: all.length - resolved, stale: stale.length, deferred };
 }
 
 const isAppealDue = (rec: ProbeRecord) => rec.appealDue === true && rec.kind !== "appeal";
+
+/** What the appeal watch follows: the benchmark appeal's probe, and (appeal on failure) every fresh probe. */
+export function watched(deps: Pick<RunnerDeps, "appealOnFailure" | "now">): (rec: ProbeRecord) => boolean {
+  return (rec) =>
+    isAppealDue(rec) ||
+    (deps.appealOnFailure === true && rec.kind !== "appeal" && rec.kind !== "deploy" && deps.now() - rec.submittedAt <= FAILURE_WATCH_SEC);
+}
 
 export interface AppealWatchOptions {
   budgetMs?: number; // how long one call keeps polling
@@ -491,7 +557,7 @@ export async function runAppealWatch(
   let polls = 0;
   let resolved = 0;
   for (;;) {
-    const r = await runReconcile(deps, isAppealDue, { nowMs });
+    const r = await runReconcile(deps, watched(deps), { nowMs });
     resolved += r.resolved;
     if (r.resolved + r.pending > 0) polls++;
     if (r.pending === 0) return { polls, resolved, waiting: 0 };

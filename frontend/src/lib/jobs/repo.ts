@@ -4,16 +4,18 @@
 
 import type { Pool, PoolClient } from "pg";
 import type { DayCount } from "./calendar";
+import type { CheckCount } from "./scoring";
 import { getPool } from "./db";
 import type { JobRow, JobState, NewJob, RunRow, RunState, StepRunRow } from "./internal";
 import type { ScheduleRow } from "./schedule";
-import type { Assertion, Network, Schedule, Step } from "./types";
+import type { Assertion, CheckGroup, Network, Schedule, Step } from "./types";
 
 export interface JobPatch {
   name?: string;
   schedule?: Schedule;
   steps?: Step[];
   assertions?: Assertion[];
+  checkGroups?: CheckGroup[] | null;
   public?: boolean;
   state?: JobState;
   stateReason?: string | null;
@@ -90,6 +92,10 @@ export interface Repo {
   createRun(r: NewRunRow): Promise<RunRow | null>;
   updateRun(id: string, p: RunPatch): Promise<void>;
   saveStepRun(runId: string, s: StepRunRow): Promise<void>;
+  // Appeal on failure: true for the one caller that may file it (sets a placeholder `appeal`).
+  claimAppeal(runId: string, idx: number, atSec: number): Promise<boolean>;
+  /** True when an active job (other than the Heartbeat, which appeals on its own) appeals on failure. */
+  appealJobsActive(): Promise<boolean>;
   getRun(id: string): Promise<RunRow | null>;
   // "Run now" (lib/jobs/manual.ts). Atomic per job: refuses while another manual
   // run is RUNNING (and younger than `staleSec`) or one started < gapSec ago.
@@ -103,6 +109,8 @@ export interface Repo {
   consecutiveFailures(jobId: string): Promise<number>;
   /** Scheduled runs per UTC day since `sinceSec` (manual runs excluded), oldest first. */
   dailyRuns(jobId: string, sinceSec: number): Promise<DayCount[]>;
+  /** Scheduled runs' checks per UTC day, step and outcome since `sinceSec` (scoring.ts), oldest first. */
+  dailyChecks(jobId: string, sinceSec: number): Promise<CheckCount[]>;
 
   // Decided Bradbury step runs not yet charged: every one with gas, plus (when
   // `feeLines`) each run's first transaction step even without gas, flagged
@@ -120,6 +128,72 @@ export interface Repo {
 }
 
 // ---------------------------------------------------------------------------
+
+export const MIGRATION_017 = "017_check_groups.sql";
+/** migrations/017_check_groups.sql without its comments (test/scoring.test.ts checks it). */
+export const MIGRATION_017_SQL = `ALTER TABLE jobs ADD COLUMN IF NOT EXISTS check_groups jsonb;
+ALTER TABLE step_runs ADD COLUMN IF NOT EXISTS outcome text;
+ALTER TABLE step_runs ADD COLUMN IF NOT EXISTS first_outcome text;
+ALTER TABLE step_runs ADD COLUMN IF NOT EXISTS appeal jsonb;
+ALTER TABLE step_runs DROP CONSTRAINT IF EXISTS step_runs_outcome_check;
+ALTER TABLE step_runs ADD CONSTRAINT step_runs_outcome_check CHECK (outcome IN ('ok', 'fail', 'ours', 'pending'));
+ALTER TABLE step_runs DROP CONSTRAINT IF EXISTS step_runs_first_outcome_check;
+ALTER TABLE step_runs ADD CONSTRAINT step_runs_first_outcome_check CHECK (first_outcome IN ('ok', 'fail', 'ours', 'pending'));
+UPDATE step_runs sr SET step_id = sr.result->>'qid'
+  FROM runs r JOIN jobs j ON j.id = r.job_id
+ WHERE sr.run_id = r.id AND j.system AND j.preset = 'heartbeat' AND sr.step_id = 'probe' AND sr.result ? 'qid';`;
+
+let scored = false;
+
+/** Test hook: forget that 017 was seen. */
+export function resetScoringSchemaCache(): void {
+  scored = false;
+}
+
+/**
+ * Applies migration 017 from inside the app when its column is missing: the production
+ * DATABASE_URL is readable only by the deployment. Idempotent, serialized by an advisory lock,
+ * and recorded in schema_migrations exactly as scripts/migrate.mjs does.
+ */
+export async function ensureScoringSchema(pool: Pool): Promise<void> {
+  if (scored) return;
+  const { rows } = await pool.query(
+    `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_name = 'step_runs' AND column_name = 'first_outcome'
+                       AND table_schema = ANY (current_schemas(false))) AS ok`
+  );
+  if (rows[0].ok) {
+    scored = true;
+    return;
+  }
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT pg_advisory_xact_lock(16017)");
+    await c.query(MIGRATION_017_SQL);
+    await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
+    await c.query("INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING", [MIGRATION_017]);
+    await c.query("COMMIT");
+    scored = true;
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+// A step run's outcome when it was decided before 017 (no outcome stored): scoring.stepOutcome
+// without assertions, from the status alone.
+const TRANSIENT_SQL = String.raw`'timed? ?out|fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|socket|-32603|internal error|HTTP 5\d\d|HTTP 429|rate.?limit|network error|not read back'`;
+const LEGACY_OUTCOME = `CASE
+  WHEN sr.status = 'PENDING' THEN 'pending'
+  WHEN sr.status = 'SUBMIT_FAILED' THEN 'ours'
+  WHEN sr.status IN ('ACCEPTED', 'FINALIZED') THEN CASE WHEN sr.error IS NULL THEN 'ok' ELSE 'fail' END
+  WHEN sr.status = 'TIMEOUT' AND sr.chain_status IS NULL AND sr.error IS NOT NULL
+       AND sr.error !~* 'no decision|no receipt' AND sr.error ~* ${TRANSIENT_SQL} THEN 'ours'
+  WHEN sr.status = 'ERROR' AND sr.tx_hash IS NULL AND sr.error ~* ${TRANSIENT_SQL} THEN 'ours'
+  ELSE 'fail' END`;
 
 const ts = (d: Date | null | undefined): number | null => (d ? Math.floor(d.getTime() / 1000) : null);
 const at = (sec: number) => new Date(sec * 1000);
@@ -146,6 +220,7 @@ function toJobRow(r: Row, schedules: ScheduleRow[]): JobRow {
     schedule: r.schedule as Schedule,
     steps: r.steps as Step[],
     assertions: (r.assertions as Assertion[]) ?? [],
+    checkGroups: (r.check_groups as CheckGroup[] | null | undefined) ?? null,
     state: r.state as JobState,
     stateReason: (r.state_reason as string | null) ?? null,
     system: Boolean(r.system),
@@ -175,6 +250,9 @@ function toStepRun(r: Row): StepRunRow {
   if (r.gas_wei != null) o.gasWei = String(r.gas_wei);
   if (r.error) o.error = r.error as string;
   if (r.chain_status) o.chainStatus = r.chain_status as string;
+  if (r.outcome) o.outcome = r.outcome as StepRunRow["outcome"];
+  if (r.first_outcome) o.firstOutcome = r.first_outcome as StepRunRow["firstOutcome"];
+  if (r.appeal) o.appeal = r.appeal as StepRunRow["appeal"];
   return o;
 }
 
@@ -271,13 +349,14 @@ export class PgRepo implements Repo {
   }
 
   async createJob(j: NewJob) {
+    await ensureScoringSchema(this.pool);
     return this.tx(async (c) => {
       await c.query("INSERT INTO users (wallet) VALUES ($1) ON CONFLICT DO NOTHING", [j.owner]);
       const r = await c.query(
-        `INSERT INTO jobs (owner, name, network, preset, schedule, steps, assertions, state, system, public, pool_id, per_run_cap_wei, id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        `INSERT INTO jobs (owner, name, network, preset, schedule, steps, assertions, state, system, public, pool_id, per_run_cap_wei, id, check_groups)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
         [j.owner, j.name, j.network, j.preset, json(j.schedule), json(j.steps), json(j.assertions), j.state,
-          j.system ?? false, j.public ?? false, j.poolId, j.perRunCapWei ?? null, j.id]
+          j.system ?? false, j.public ?? false, j.poolId, j.perRunCapWei ?? null, j.id, j.checkGroups?.length ? json(j.checkGroups) : null]
       );
       await insertSchedules(c, j.id, j.schedules);
       return toJobRow(r.rows[0], j.schedules);
@@ -331,6 +410,10 @@ export class PgRepo implements Repo {
     if (p.schedule !== undefined) add("schedule", json(p.schedule));
     if (p.steps !== undefined) add("steps", json(p.steps));
     if (p.assertions !== undefined) add("assertions", json(p.assertions));
+    if (p.checkGroups !== undefined) {
+      await ensureScoringSchema(this.pool);
+      add("check_groups", p.checkGroups?.length ? json(p.checkGroups) : null);
+    }
     if (p.public !== undefined) add("public", p.public);
     if (p.state !== undefined) add("state", p.state);
     if (p.stateReason !== undefined) add("state_reason", p.stateReason);
@@ -401,19 +484,39 @@ export class PgRepo implements Repo {
   }
 
   async saveStepRun(runId: string, s: StepRunRow) {
+    await ensureScoringSchema(this.pool);
     const result = s.result === undefined ? null : JSON.stringify(s.result);
     const capped = result && result.length > 16_000 ? JSON.stringify({ truncated: result.slice(0, 16_000) }) : result;
     await this.pool.query(
       `INSERT INTO step_runs (run_id, idx, step_id, kind, status, chain_status, tx_hash, submitted_at, resolved_at,
-                              result, time_to_accepted_ms, rounds, votes, gas_wei, error)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+                              result, time_to_accepted_ms, rounds, votes, gas_wei, error, outcome, first_outcome, appeal)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
        ON CONFLICT (run_id, idx) DO UPDATE SET
          status = $5, chain_status = $6, tx_hash = $7, submitted_at = $8, resolved_at = $9, result = $10,
-         time_to_accepted_ms = $11, rounds = $12, votes = $13, gas_wei = $14, error = $15`,
+         time_to_accepted_ms = $11, rounds = $12, votes = $13, gas_wei = $14, error = $15,
+         outcome = $16, first_outcome = $17, appeal = $18`,
       [runId, s.idx, s.stepId, s.kind, s.status, s.chainStatus ?? null, s.txHash ?? null,
         s.submittedAt ? at(s.submittedAt) : null, s.resolvedAt ? at(s.resolvedAt) : null, capped,
-        s.timeToAcceptedMs ?? null, s.rounds ?? null, json(s.votes), s.gasWei ?? null, s.error ?? null]
+        s.timeToAcceptedMs ?? null, s.rounds ?? null, json(s.votes), s.gasWei ?? null, s.error ?? null,
+        s.outcome ?? null, s.firstOutcome ?? null, json(s.appeal)]
     );
+  }
+
+  async claimAppeal(runId: string, idx: number, atSec: number) {
+    await ensureScoringSchema(this.pool);
+    const r = await this.pool.query(
+      "UPDATE step_runs SET appeal = $3 WHERE run_id = $1 AND idx = $2 AND appeal IS NULL RETURNING 1",
+      [runId, idx, JSON.stringify({ at: atSec, status: "claimed" })]
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async appealJobsActive() {
+    const r = await this.pool.query(
+      `SELECT 1 FROM jobs WHERE state = 'active' AND NOT (system AND preset = 'heartbeat')
+         AND steps @> '[{"appealOnFailure": true}]'::jsonb LIMIT 1`
+    );
+    return (r.rowCount ?? 0) > 0;
   }
 
   async createManualRun(n: NewRunRow, nowSec: number, gapSec: number, staleSec: number) {
@@ -487,6 +590,20 @@ export class PgRepo implements Repo {
     return r.rows
       .map((x) => ({ day: x.day as string, passed: Number(x.passed), failed: Number(x.failed), skipped: Number(x.skipped) }))
       .filter((x) => x.passed + x.failed + x.skipped > 0);
+  }
+
+  async dailyChecks(jobId: string, sinceSec: number) {
+    await ensureScoringSchema(this.pool);
+    const r = await this.pool.query(
+      `SELECT day, step, coalesce(first_o, final_o) AS first, final_o AS final, count(*)::int AS n FROM (
+         SELECT to_char(r.scheduled_for AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, sr.step_id AS step,
+                sr.first_outcome AS first_o, coalesce(sr.outcome, ${LEGACY_OUTCOME}) AS final_o
+           FROM step_runs sr JOIN runs r ON r.id = sr.run_id
+          WHERE r.job_id = $1 AND r.scheduled_for >= to_timestamp($2) AND r.grp <> 'manual'
+       ) x GROUP BY 1, 2, 3, 4 ORDER BY 1, 2`,
+      [jobId, sinceSec]
+    );
+    return r.rows.map((x) => ({ day: x.day as string, step: x.step as string, first: x.first as CheckCount["first"], final: x.final as CheckCount["final"], n: Number(x.n) }));
   }
 
   async consecutiveFailures(jobId: string) {

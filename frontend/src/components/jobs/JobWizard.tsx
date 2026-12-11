@@ -20,8 +20,9 @@ import { useSession } from "./session";
 import { AssertionsEditor } from "./AssertionsEditor";
 import { ScheduleInput } from "./ScheduleInput";
 import { StepsEditor } from "./StepsEditor";
+import { GroupsEditor } from "./GroupsEditor";
 import { MockBadge, MoneyNotice, networkName } from "./ui";
-import { assertionErrors, blankStep, draftFromTemplate, stepErrors, toNewJob, uid, type Draft } from "./draft";
+import { assertionErrors, blankStep, draftFromTemplate, groupErrors, stepErrors, toNewJob, uid, type Draft } from "./draft";
 import { runsPerDay, scheduleError } from "./schedule";
 import { depositPool, parseGen, poolContract, setReportedPoolAddress } from "./pool";
 import { gen } from "./format";
@@ -264,6 +265,7 @@ export function JobWizard() {
     const se = scheduleError(d.schedule);
     if (se) out.push(se);
     out.push(...d.assertions.map((a) => assertionErrors(a, d.steps)).filter((x): x is string => !!x));
+    out.push(...groupErrors(d.groups, d.steps));
     if (!d.name.trim()) out.push("Give the job a name.");
     return out;
   }
@@ -466,7 +468,11 @@ export function JobWizard() {
                 </div>
                 <div className="grid gap-3">
                   <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Actions</h3>
-                  <StepsEditor steps={draft.steps} network={draft.network} onChange={(steps) => set({ steps })} showErrors={showErrors} />
+                  <StepsEditor steps={draft.steps} network={draft.network} groups={draft.groups} onChange={(steps) => set({ steps })} showErrors={showErrors} />
+                </div>
+                <div className="grid gap-3">
+                  <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Check groups</h3>
+                  <GroupsEditor groups={draft.groups} steps={draft.steps} onChange={(groups, steps) => set({ groups, steps })} />
                 </div>
                 <div className="grid gap-3">
                   <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Rules</h3>

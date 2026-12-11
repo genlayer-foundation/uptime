@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { Badge, Button, Field, Input, Segmented, Select, Textarea } from "@/components/ui";
 import type { Network, Step } from "@/lib/jobs/types";
 import { isEvmKind } from "@/lib/jobs/evmAbi";
-import { DEPLOY_PRESETS, blankStep, stepErrors, type DraftStep } from "./draft";
+import { DEPLOY_PRESETS, blankStep, stepErrors, type DraftGroup, type DraftStep } from "./draft";
 import { ScheduleInput } from "./ScheduleInput";
 
 const KINDS: { value: Step["kind"]; label: string; help: string }[] = [
@@ -34,8 +34,10 @@ function StepCard({
   onRemove,
   onMove,
   network,
+  groups,
 }: {
   network: Network;
+  groups: DraftGroup[];
   d: DraftStep;
   idx: number;
   all: DraftStep[];
@@ -152,6 +154,31 @@ function StepCard({
         )}
       </div>
 
+      {groups.length > 0 && (
+        <Field label="Check group" htmlFor={f("group")} help="Scored with the other steps of its group, against the group's target.">
+          <Select id={f("group")} value={d.group} onChange={(e) => set("group", e.target.value)}>
+            <option value="">Pick a group…</option>
+            {groups.map((g) => (
+              <option key={g.uid} value={g.uid}>
+                {g.name || "Unnamed group"}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+
+      {d.kind === "write" && network !== "studio" && (
+        <label className="inline-flex cursor-pointer items-start gap-2 text-sm text-foreground">
+          <input type="checkbox" className="accent-purple mt-1" checked={d.appealOnFailure} onChange={(e) => set("appealOnFailure", e.target.checked)} />
+          <span>
+            Appeal on a timeout or no majority
+            <span className="block text-xs text-muted">
+              Once, while the decision is open. The first try still counts for the score; the result after the appeal is shown next to it. The appeal bond (about 0.05 GEN) is charged to the pool.
+            </span>
+          </span>
+        </label>
+      )}
+
       <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-foreground">
         <input type="checkbox" className="accent-purple" checked={d.ownSchedule} onChange={(e) => set("ownSchedule", e.target.checked)} />
         Run this step on its own schedule
@@ -166,11 +193,13 @@ export function StepsEditor({
   onChange,
   showErrors,
   network,
+  groups = [],
 }: {
   steps: DraftStep[];
   onChange: (s: DraftStep[]) => void;
   showErrors: boolean;
   network: Network;
+  groups?: DraftGroup[];
 }) {
   const update = (i: number, d: DraftStep) => onChange(steps.map((s, j) => (j === i ? d : s)));
   const move = (i: number, dir: -1 | 1) => {
@@ -190,6 +219,7 @@ export function StepsEditor({
           key={d.uid}
           d={d}
           network={network}
+          groups={groups}
           idx={i}
           all={steps}
           showErrors={showErrors}
@@ -201,7 +231,7 @@ export function StepsEditor({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted">Add step:</span>
         {kindsFor(network).map((k) => (
-          <Button key={k.value} size="sm" variant="secondary" onClick={() => onChange([...steps, blankStep(k.value, steps)])}>
+          <Button key={k.value} size="sm" variant="secondary" onClick={() => onChange([...steps, { ...blankStep(k.value, steps), group: groups.length === 1 ? groups[0].uid : "" }])}>
             + {k.label}
           </Button>
         ))}

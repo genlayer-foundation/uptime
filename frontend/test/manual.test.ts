@@ -211,7 +211,7 @@ describe("manual run flow", () => {
     const moved = await ensureHeartbeatJob(s.repo, OWNER, NEXT, T0 + 60);
     expect(moved!.id).toBe(hb!.id);
     const writes = moved!.steps.filter((x) => x.kind === "write");
-    expect(writes).toHaveLength(3);
+    expect(writes).toHaveLength(11); // bump, status, and one per rotating probe (checks of their own)
     for (const w of writes) expect(w).toMatchObject({ contract: NEXT });
     expect(moved!.steps.find((x) => x.kind === "deploy")).toMatchObject({ preset: "canary" });
     expect((await ensureHeartbeatJob(s.repo, OWNER, NEXT.toUpperCase().replace("0X", "0x"), T0 + 120))!.steps).toEqual(moved!.steps);

@@ -1,6 +1,7 @@
 // In-memory Repo for unit tests: same contract as PgRepo, no database.
 import type { JobRow, NewJob, RunRow, StepRunRow } from "@/lib/jobs/internal";
 import { countDays } from "@/lib/jobs/calendar";
+import { countChecks } from "@/lib/jobs/scoring";
 import {
   MAX_CHARGE_ATTEMPTS,
   type ChargeLine,
@@ -47,7 +48,7 @@ export class MemoryRepo implements Repo {
     const t = this.now();
     const row: JobRow = {
       id: j.id, owner: j.owner, name: j.name, network: j.network, preset: j.preset, schedule: j.schedule, steps: j.steps,
-      assertions: j.assertions, state: j.state, stateReason: null, system: !!j.system, public: !!j.public, poolId: j.poolId,
+      assertions: j.assertions, checkGroups: j.checkGroups?.length ? j.checkGroups : null, state: j.state, stateReason: null, system: !!j.system, public: !!j.public, poolId: j.poolId,
       perRunCapWei: j.perRunCapWei ?? null, createdAt: t, updatedAt: t, schedules: this.clone(j.schedules),
     };
     this.jobs.set(j.id, row);
@@ -119,6 +120,17 @@ export class MemoryRepo implements Repo {
     else r.steps.push(this.clone(s));
     r.steps.sort((a, b) => a.idx - b.idx);
   }
+  async claimAppeal(runId: string, idx: number, atSec: number) {
+    const s = this.runs.find((x) => x.id === runId)?.steps.find((x) => x.idx === idx);
+    if (!s || s.appeal) return false;
+    s.appeal = { at: atSec, status: "claimed" };
+    return true;
+  }
+  async appealJobsActive() {
+    return [...this.jobs.values()].some(
+      (j) => j.state === "active" && !(j.system && j.preset === "heartbeat") && j.steps.some((s) => s.kind === "write" && s.appealOnFailure)
+    );
+  }
   async manualRunBlocked(jobId: string, nowSec: number, gapSec: number, staleSec: number) {
     return this.runs.some(
       (r) =>
@@ -145,6 +157,13 @@ export class MemoryRepo implements Repo {
       this.runs
         .filter((r) => r.jobId === jobId && r.group !== "manual" && r.scheduledFor >= sinceSec)
         .map((r) => ({ startedAtMs: r.scheduledFor * 1000, pass: r.state === "DONE" ? r.pass : null, skipped: r.state === "SKIPPED" }))
+    );
+  }
+  async dailyChecks(jobId: string, sinceSec: number) {
+    return countChecks(
+      this.runs
+        .filter((r) => r.jobId === jobId && r.group !== "manual" && r.scheduledFor >= sinceSec)
+        .map((r) => ({ atMs: r.scheduledFor * 1000, steps: r.steps }))
     );
   }
   async listRuns(jobId: string, limit: number) {

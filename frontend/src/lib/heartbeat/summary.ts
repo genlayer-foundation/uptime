@@ -1,5 +1,8 @@
 import type { TestType } from "./probes";
 import type { ProbeKind, ProbeRecord } from "./types";
+import { checkIdOf, HEARTBEAT_GROUPS } from "./groups";
+import { groupDays, headlineLevel, scoreGroups, type CheckCount } from "@/lib/jobs/scoring";
+import type { CheckGroup, CheckOutcome } from "@/lib/jobs/types";
 
 export interface Stat {
   total: number;
@@ -94,7 +97,13 @@ export const KINDS: ProbeKind[] = ["deploy", "write", "fetch", "llm", "appeal"];
 export const TYPES: TestType[] = ["deploy", "write", "llm", "web", "image"];
 export type SeriesKey = TestType | "appeal";
 
-export function summarize(recs: ProbeRecord[], bucketSec = 3600) {
+/** An appeal filed because its probe failed (appeal on failure), not the every-5th benchmark. */
+export const isFailureAppeal = (r: ProbeRecord) => r.kind === "appeal" && r.appealReason === "failure";
+
+// The existing figures (byKind, appeals, series, ...) count the benchmark appeals only, as before
+// appeal on failure existed; failure appeals are reported by groupSummary.
+export function summarize(all: ProbeRecord[], bucketSec = 3600) {
+  const recs = all.filter((r) => !isFailureAppeal(r));
   const probes = recs.filter((r) => r.kind !== "appeal");
   const appeals = recs.filter((r) => r.kind === "appeal");
   const byKind = Object.fromEntries(KINDS.map((k) => [k, stat(recs.filter((r) => r.kind === k))])) as Record<ProbeKind, Stat>;
@@ -238,5 +247,72 @@ export function latestRun(results: ProbeRecord[], pending: ProbeRecord[]) {
     submittedAt: Math.min(...actions.map((r) => r.submittedAt)),
     actions,
     lastAppeal: appeals.at(-1) ?? null,
+  };
+}
+
+// ---------------------------------------------------------------- check groups
+//
+// The Heartbeat scored like any job (lib/jobs/scoring.ts, groups in ./groups.ts), from its
+// graded records: a check is ok only when the contract graded it correct.
+
+/** One record's outcome on its first try. Fixture errors and unread grades are ours. */
+export function recordOutcome(r: ProbeRecord): CheckOutcome {
+  if (!r.status) return "pending";
+  // Never sent, never read back, or unknown to the node (a tx of another deployment): ours.
+  if (r.status === "SUBMIT_FAILED" || r.status === "UNRESOLVED" || r.status === "UNINITIALIZED") return "ours";
+  if (OK.has(r.status)) {
+    if (r.grade === "correct") return "ok";
+    if (r.grade === "wrong" || r.grade === "injected") return "fail";
+    return "ours"; // decided, but no grade: an agreed fixture error, or our read failed
+  }
+  return "fail"; // UNDETERMINED, timeouts, CANCELED
+}
+
+const dayOf = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 10);
+
+/** Every probe as a check: first try, and the result after its appeal when it failed. */
+export function heartbeatChecks(results: ProbeRecord[], pending: ProbeRecord[] = []): CheckCount[] {
+  const all = [...results, ...pending];
+  const appealOf = new Map(all.filter((r) => r.kind === "appeal" && r.appealOf).map((r) => [r.appealOf!, r]));
+  const out: CheckCount[] = [];
+  for (const r of all) {
+    const step = checkIdOf(r);
+    if (!step) continue;
+    const first = recordOutcome(r);
+    let final = first;
+    if (first === "fail") {
+      const ap = appealOf.get(r.id);
+      if (ap) final = !ap.status ? "pending" : ap.status === "SUBMIT_FAILED" || ap.status === "UNRESOLVED" ? "fail" : recordOutcome(ap) === "ok" ? "ok" : "fail";
+    }
+    out.push({ step, day: dayOf(r.submittedAt), first, final, n: 1 });
+  }
+  return out;
+}
+
+export interface UptimeSide {
+  notSent: number; // SUBMIT_FAILED (gas-spike skips included)
+  notReadBack: number; // UNRESOLVED
+  noGrade: number; // decided, but no grade (fixture errors, unread)
+  retried: number; // submits retried once (nonce unchanged)
+}
+
+export function groupSummary(results: ProbeRecord[], pending: ProbeRecord[] = [], groups: CheckGroup[] = HEARTBEAT_GROUPS) {
+  const checks = heartbeatChecks(results, pending);
+  const scores = scoreGroups(groups, checks);
+  const probes = results.filter((r) => r.kind !== "appeal");
+  const uptimeSide: UptimeSide = {
+    notSent: probes.filter((r) => r.status === "SUBMIT_FAILED").length,
+    notReadBack: probes.filter((r) => r.status === "UNRESOLVED").length,
+    noGrade: probes.filter((r) => r.status && OK.has(r.status) && !r.grade).length,
+    retried: probes.filter((r) => r.retried).length,
+  };
+  return {
+    checkGroups: groups,
+    groups: scores,
+    // The public status: the headline groups (the Heartbeat's: core, "Uptime").
+    headline: headlineLevel(scores),
+    groupDays: groupDays(groups, checks),
+    failureAppeals: stat(results.filter(isFailureAppeal)),
+    uptimeSide,
   };
 }

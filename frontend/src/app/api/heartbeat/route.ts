@@ -10,7 +10,7 @@ import {
 } from "@/lib/heartbeat/source";
 import { isHeartbeatNet, type HeartbeatNet } from "@/lib/heartbeat/networks";
 import { storeConfigured, storeFor, type ProbeRecord } from "@/lib/heartbeat/store";
-import { latestRun, runsSummary, summarize } from "@/lib/heartbeat/summary";
+import { groupSummary, latestRun, runsSummary, summarize } from "@/lib/heartbeat/summary";
 
 export const dynamic = "force-dynamic";
 
@@ -46,9 +46,12 @@ async function proxyProduction(url: URL): Promise<NextResponse> {
   return NextResponse.json(out, { headers: { [SOURCE_HEADER]: "production" } });
 }
 
-// Public, read-only. Two shapes:
-//   /api/heartbeat?hours=168              summary + hourly series + runs + latest run + recent
+// Public, read-only. Three shapes:
+//   /api/heartbeat?hours=168              summary + hourly series + runs + latest run + recent,
+//                                         + the check groups (checkGroups, groups, headline,
+//                                         groupDays, failureAppeals, uptimeSide; scoring.ts)
 //   /api/heartbeat?hours=168&format=rows  one flat row per probe (Grafana)
+//   /api/heartbeat?hours=2160&view=groups the check groups only (the dashboard's calendar)
 // Bradbury's by default; &network=clarke serves the Clarke Heartbeat in the same shapes.
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -117,9 +120,15 @@ export async function GET(request: Request) {
         answer: r.answer ?? "",
         tx: r.txHash ?? "",
         error: r.error ?? "",
+        appeal_reason: r.appealReason ?? (r.kind === "appeal" ? "benchmark" : ""),
+        retried: r.retried ? 1 : 0,
       })),
       { headers }
     );
+  }
+
+  if (url.searchParams.get("view") === "groups") {
+    return NextResponse.json({ network: network.name, generatedAt: nowSec, hours, ...groupSummary(results, pending) }, { headers });
   }
 
   return NextResponse.json(
@@ -135,6 +144,7 @@ export async function GET(request: Request) {
       runs: runsSummary(results, pending, nowSec),
       latestRun: latestRun(results, pending),
       recent: results.slice(-50).reverse(),
+      ...groupSummary(results, pending),
       ...(headers ? { source } : {}),
     },
     { headers }

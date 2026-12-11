@@ -298,6 +298,93 @@ describe("FINALIZED is not agreement", () => {
     setNow(hb!.schedules[0].anchorAt);
     await dispatchDue({ ...deps, heartbeatTick: tick });
     await reconcile(deps);
-    expect(toPublicRun(repo.runs[0])).toMatchObject({ pass: false, steps: [{ status: "FINALIZED" }, { stepId: "probe", status: "UNDETERMINED" }] });
+    expect(toPublicRun(repo.runs[0], hb)).toMatchObject({
+      pass: false,
+      steps: [{ status: "FINALIZED", outcome: "ok" }, { stepId: "r8-shot", status: "UNDETERMINED", outcome: "fail" }],
+      // r8-shot is in "Vision (beta)": its failure does not touch the core group.
+      groups: { core: "ok", vision: "fail" },
+    });
+  });
+});
+
+describe("appeal on failure (a write step option)", () => {
+  async function failing(appealOnFailure = true) {
+    const s = setup();
+    const job = await s.stored([{ kind: "write", id: "w", contract: C1, method: "m", args: [], ...(appealOnFailure ? { appealOnFailure } : {}) } as Step]);
+    const appeals: string[] = [];
+    const c = s.client as ChainClient;
+    c.getMinAppealBond = async () => BigInt(50);
+    c.appealTransaction = async ({ txId }) => (appeals.push(txId), "0xap");
+    s.setNow(job.schedules[0].nextDueAt);
+    expect((await dispatchDue(s.deps)).started).toBe(1);
+    s.client.getTransaction.mockImplementation(async () => tx({ statusName: "UNDETERMINED", numOfRounds: "1" }));
+    await reconcile(s.deps);
+    return { ...s, job, appeals };
+  }
+
+  it("appeals a step with no majority once, waits for the new round, and keeps the first try", async () => {
+    const { repo, client, deps, job, appeals } = await failing();
+    expect(appeals).toHaveLength(1);
+    let run = repo.runs[0];
+    expect(run.state).toBe("RUNNING");
+    expect(run.steps[0]).toMatchObject({ status: "PENDING", firstOutcome: "fail", appeal: { status: "UNDETERMINED", rounds: 1, bondWei: "50" } });
+    // Still undecided after the appeal: nothing changes, no second bond.
+    await reconcile(deps);
+    expect(appeals).toHaveLength(1);
+    expect(repo.runs[0].steps[0].status).toBe("PENDING");
+    // The appeal round agrees: the step passes after the appeal; the score keeps the first try.
+    client.getTransaction.mockImplementation(async () => tx({ statusName: "ACCEPTED", numOfRounds: "2" }));
+    await reconcile(deps);
+    run = repo.runs[0];
+    expect(run.steps[0]).toMatchObject({ status: "ACCEPTED", outcome: "ok", firstOutcome: "fail" });
+    const pub = toPublicRun(run, job);
+    expect(pub.steps[0]).toMatchObject({ outcome: "ok", firstOutcome: "fail", appealed: { at: expect.any(String) } });
+    const days = await repo.dailyChecks(job.id, 0);
+    expect(days).toEqual([expect.objectContaining({ step: "w", first: "fail", final: "ok", n: 1 })]);
+  });
+
+  it("does nothing without the option, and records a refused appeal instead of retrying it", async () => {
+    const off = await failing(false);
+    expect(off.appeals).toEqual([]);
+    expect(off.repo.runs[0].steps[0]).toMatchObject({ status: "UNDETERMINED", outcome: "fail" });
+
+    const s = setup();
+    const job = await s.stored([{ kind: "write", id: "w", contract: C1, method: "m", args: [], appealOnFailure: true } as Step]);
+    let calls = 0;
+    const c = s.client as ChainClient;
+    c.getMinAppealBond = async () => BigInt(50);
+    c.appealTransaction = async () => {
+      calls++;
+      throw new Error("execution reverted");
+    };
+    s.setNow(job.schedules[0].nextDueAt);
+    await dispatchDue(s.deps);
+    s.client.getTransaction.mockImplementation(async () => tx({ statusName: "UNDETERMINED", numOfRounds: "1" }));
+    await reconcile(s.deps);
+    await reconcile(s.deps);
+    expect(calls).toBe(1);
+    expect(s.repo.runs[0].steps[0]).toMatchObject({ status: "UNDETERMINED", outcome: "fail", appeal: { error: "execution reverted" } });
+  });
+
+  it("the appeal watch files it between reconciles, once, and only for jobs that ask", async () => {
+    const { watchJobAppeals } = await import("@/lib/jobs/executor");
+    const s = setup();
+    const job = await s.stored([{ kind: "write", id: "w", contract: C1, method: "m", args: [], appealOnFailure: true } as Step]);
+    const appeals: string[] = [];
+    const c = s.client as ChainClient;
+    c.getMinAppealBond = async () => BigInt(50);
+    c.appealTransaction = async ({ txId }) => (appeals.push(txId), "0xap");
+    expect(await s.repo.appealJobsActive()).toBe(true);
+    s.setNow(job.schedules[0].nextDueAt);
+    await dispatchDue(s.deps);
+    // Still pending: nothing to appeal yet.
+    s.client.getTransaction.mockImplementation(async () => tx({ statusName: "PROPOSING" }));
+    expect(await watchJobAppeals(s.deps)).toEqual({ watched: 1, appealed: 0 });
+    s.client.getTransaction.mockImplementation(async () => tx({ statusName: "VALIDATORS_TIMEOUT", numOfRounds: "1" }));
+    expect(await watchJobAppeals(s.deps)).toEqual({ watched: 1, appealed: 1 });
+    expect(await watchJobAppeals(s.deps)).toEqual({ watched: 0, appealed: 0 });
+    await reconcile(s.deps); // waits for the appeal's round
+    expect(appeals).toHaveLength(1);
+    expect(s.repo.runs[0].steps[0]).toMatchObject({ status: "PENDING", appeal: { status: "VALIDATORS_TIMEOUT" } });
   });
 });

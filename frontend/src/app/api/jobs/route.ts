@@ -13,7 +13,7 @@ async function withMeta(repo: Repo, rows: JobRow[]) {
   const meta: Record<string, unknown> = {};
   for (const j of rows) {
     const [last] = await repo.listRuns(j.id, 1);
-    meta[String(j.id)] = { status: toStatus(j), lastRun: last ? toPublicRun(last) : null };
+    meta[String(j.id)] = { status: toStatus(j), lastRun: last ? toPublicRun(last, j) : null };
   }
   return { jobs: rows.map(toJob), meta };
 }

@@ -10,8 +10,9 @@
 // Response shapes the shared contract does not pin down are parsed
 // tolerantly: a list may come back bare (`Job[]`) or wrapped (`{ jobs }`).
 
-import type { Assertion, Job, Network, Run, Schedule, Step } from "./types";
+import type { Assertion, CheckGroup, Job, Network, Run, Schedule, Step } from "./types";
 import type { DayCount } from "./calendar";
+import type { GroupDay, GroupScore } from "./scoring";
 
 export const JOBS_MOCK = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_JOBS_MOCK === "1";
 
@@ -19,7 +20,7 @@ export type Me = { ready: boolean; wallet: string | null; studioAllowed: boolean
 
 export type PresetAvailability = { ok: boolean; reason?: string };
 
-export type PresetTemplate = { steps: Step[]; schedule?: Schedule; assertions?: Assertion[] };
+export type PresetTemplate = { steps: Step[]; schedule?: Schedule; assertions?: Assertion[]; checkGroups?: CheckGroup[] };
 
 export type Preset = {
   id: string;
@@ -49,9 +50,9 @@ export type PresetsResponse = {
 
 /** Fields the client sends to create a job; the server assigns id/owner/createdAt and the Bradbury poolId. */
 export type NewJob = Pick<Job, "name" | "network" | "schedule" | "steps" | "assertions"> &
-  Partial<Pick<Job, "preset" | "public" | "paused">>;
+  Partial<Pick<Job, "preset" | "public" | "paused" | "checkGroups">>;
 
-export type JobPatch = Partial<Pick<Job, "name" | "schedule" | "steps" | "assertions" | "public" | "poolId">>;
+export type JobPatch = Partial<Pick<Job, "name" | "schedule" | "steps" | "assertions" | "public" | "poolId" | "checkGroups">>;
 
 /** One flat row per step run, the `format=rows` export (Grafana Infinity). */
 export type RunRow = {
@@ -114,6 +115,14 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+export interface JobCalendar {
+  days: DayCount[];
+  // Absent from backends before check groups.
+  groups?: CheckGroup[];
+  groupDays?: GroupDay[];
+  scores?: Record<"1" | "7" | "30", GroupScore[]>;
+}
+
 function unwrap<T>(data: unknown, key: string): T {
   if (data && typeof data === "object" && !Array.isArray(data) && key in data) {
     return (data as Record<string, T>)[key];
@@ -173,6 +182,11 @@ export const jobsApi = {
     unwrap<Run[]>(await call("GET", jobsApi.runsUrl(id, { limit, format: "json" })), "runs"),
   listDays: async (id: string, days = 365) =>
     unwrap<DayCount[]>(await call("GET", `/api/jobs/${enc(id)}/days?days=${days}`), "days"),
+  /** The same endpoint whole: run days plus the check groups' days and scores (lib/jobs/scoring.ts). */
+  calendar: async (id: string, days = 365) => {
+    const d = (await call<JobCalendar>("GET", `/api/jobs/${enc(id)}/days?days=${days}`)) as JobCalendar;
+    return { days: d.days ?? [], groups: d.groups ?? null, groupDays: d.groupDays ?? null, scores: d.scores ?? null };
+  },
   listRunRows: async (id: string, limit = 1000) =>
     unwrap<RunRow[]>(await call("GET", jobsApi.runsUrl(id, { limit, format: "rows" })), "rows"),
 

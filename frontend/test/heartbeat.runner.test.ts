@@ -617,3 +617,96 @@ describe("demo data", () => {
     expect(JSON.stringify(demoSnapshot(now - 720 * 3600, now))).toBe(JSON.stringify({ results, pending: demoSnapshot(now - 720 * 3600, now).pending }));
   });
 });
+
+describe("retry and appeal on failure (check groups)", () => {
+  it("retries a failed submit once when the nonce shows nothing was broadcast", async () => {
+    const { store, client, deps } = setup();
+    let failed = false;
+    const write = client.writeContract.bind(client);
+    client.writeContract = async (a) => {
+      if (a.functionName === "bump" && !failed) {
+        failed = true;
+        throw new Error("fetch failed");
+      }
+      return write(a);
+    };
+    await runTick({ ...deps, nonce: async () => 5 });
+    expect(store.results).toEqual([]);
+    expect(store.pending.get("1:write:")).toMatchObject({ retried: true });
+    expect(client.sent.filter((s) => s.fn === "bump")).toHaveLength(1);
+  });
+
+  it("does not retry when the nonce moved, when it cannot be read, or on a gas-spike skip", async () => {
+    let n = 0;
+    const moved = setup();
+    moved.client.failOn = "bump";
+    await runTick({ ...moved.deps, nonce: async () => n++ });
+    expect(moved.store.results[0]).toMatchObject({ status: "SUBMIT_FAILED", error: "rpc down" });
+    expect(moved.store.results[0].retried).toBeUndefined();
+
+    const blind = setup();
+    blind.client.failOn = "bump";
+    await runTick(blind.deps); // no nonce reader
+    expect(blind.store.results[0].retried).toBeUndefined();
+
+    const spike = setup();
+    let calls = 0;
+    spike.client.writeContract = async () => {
+      calls++;
+      throw new Error("skipped: chain gas price spike: 9 gwei is above the 1 gwei ceiling; not sent");
+    };
+    await runTick({ ...spike.deps, nonce: async () => 1 });
+    expect(calls).toBe(4); // bump, status, two probes: once each
+    expect(spike.store.results.every((r) => !r.retried)).toBe(true);
+  });
+
+  it("records a second failure with both errors, and never retries past its budget", async () => {
+    const { store, client, deps } = setup();
+    client.failOn = "bump";
+    await runTick({ ...deps, nonce: async () => 1 });
+    expect(store.results[0]).toMatchObject({ status: "SUBMIT_FAILED", retried: true });
+    expect(store.results[0].error).toMatch(/retried once; first: rpc down/);
+
+    const late = setup();
+    late.client.failOn = "bump";
+    let t = 0;
+    await runTick({ ...late.deps, nonce: async () => 1, nowMs: () => (t += 30_000) });
+    expect(late.store.results[0].retried).toBeUndefined();
+  });
+
+  it("appeals a probe that timed out or had no majority, once, as a failure appeal", async () => {
+    const { store, client, deps } = setup();
+    const d = { ...deps, appealOnFailure: true };
+    const [, w, f0, r1, r2] = await runTick(d);
+    client.txs.set(w.txHash!, decided("VALIDATORS_TIMEOUT"));
+    client.txs.set(f0.txHash!, decided("ACCEPTED"));
+    client.txs.set(r1.txHash!, decided("UNDETERMINED"));
+    client.txs.set(r2.txHash!, decided("ACCEPTED"));
+    client.views.set("get_last_tick:[]", 1);
+    client.views.set('get_probe:["1:f0-status"]', { answer: "x", grade: "correct", error: "" });
+    client.views.set('get_probe:["1:r2-answer42"]', { answer: "42", grade: "correct", error: "" });
+    await runReconcile(d);
+    expect(client.appeals.sort()).toEqual([w.txHash, r1.txHash].sort());
+    const aps = [...store.pending.values()].filter((r) => r.kind === "appeal");
+    expect(aps.map((a) => a.appealReason)).toEqual(["failure", "failure"]);
+    // A second pass (or the appeal watch) never files a second bond.
+    await runReconcile(d);
+    expect(client.appeals).toHaveLength(2);
+    // Off: the same failures stay unappealed.
+    const off = setup();
+    const [, w2] = await runTick(off.deps);
+    off.client.txs.set(w2.txHash!, decided("VALIDATORS_TIMEOUT"));
+    await runReconcile(off.deps, (r) => r.id === w2.id);
+    expect(off.client.appeals).toEqual([]);
+  });
+
+  it("the appeal watch follows fresh probes only with appeal on failure", async () => {
+    const { watched } = await import("@/lib/heartbeat/runner");
+    const rec = { id: "1:llm:r3-laws", tick: 1, kind: "llm", type: "llm", submittedAt: 1000 } as ProbeRecord;
+    expect(watched({ now: () => 1100 })(rec)).toBe(false);
+    expect(watched({ now: () => 1100, appealOnFailure: true })(rec)).toBe(true);
+    expect(watched({ now: () => 1000 + 3600, appealOnFailure: true })(rec)).toBe(false);
+    expect(watched({ now: () => 1100, appealOnFailure: true })({ ...rec, kind: "deploy" })).toBe(false);
+    expect(watched({ now: () => 1100 })({ ...rec, appealDue: true })).toBe(true);
+  });
+});

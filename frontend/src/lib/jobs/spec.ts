@@ -4,7 +4,7 @@
 
 import { evmFunction, isEvmKind } from "./evmAbi";
 import { validateSchedule } from "./schedule";
-import type { Assertion, Network, Schedule, Step, StepRun } from "./types";
+import type { Assertion, CheckGroup, Network, Schedule, Step, StepRun } from "./types";
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -15,6 +15,7 @@ const OPS = ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "exists"] as cons
 export const MAX_STEPS = 10;
 export const MAX_ASSERTIONS = 20;
 export const MAX_CODE = 64 * 1024;
+export const MAX_CHECK_GROUPS = 10;
 export const DEPLOY_PRESETS = ["canary"] as const;
 
 export const VALUE_REFUSED = "a step cannot send GEN: value must be 0";
@@ -57,6 +58,7 @@ export interface JobInput {
   schedule: Schedule;
   steps: Step[];
   assertions: Assertion[];
+  checkGroups: CheckGroup[] | null; // null = the default group "All"
   public: boolean;
   preset: string | null;
 }
@@ -99,9 +101,10 @@ export function validateSteps(raw: unknown): Step[] {
         // send: a call that carries value is refused (the executor refuses it
         // again before every submit, for jobs stored before this rule).
         if (value !== undefined && sendsValue(value)) fail(`${L}: ${VALUE_REFUSED}`);
+        if (s.appealOnFailure !== undefined && typeof s.appealOnFailure !== "boolean") fail(`${L}: appealOnFailure must be true or false`);
         return {
           ...base, kind: "write", contract: contract(s.contract, L, s, idx), method: ident(s.method, `${L} method`),
-          args: args(s.args, `${L} args`),
+          args: args(s.args, `${L} args`), ...(s.appealOnFailure === true ? { appealOnFailure: true } : {}),
         };
       }
       case "read":
@@ -153,6 +156,50 @@ export function validateAssertions(raw: unknown, steps: Step[]): Assertion[] {
   });
 }
 
+const GROUP_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+
+/**
+ * Check groups (lib/jobs/scoring.ts). Absent or empty = the default group. Otherwise every step
+ * is in exactly one group, and at least one group counts toward the job's status.
+ */
+export function validateCheckGroups(raw: unknown, steps: Step[]): CheckGroup[] | null {
+  if (raw === undefined || raw === null) return null;
+  if (!Array.isArray(raw)) fail("checkGroups must be an array");
+  if (raw.length === 0) return null;
+  if (raw.length > MAX_CHECK_GROUPS) fail(`at most ${MAX_CHECK_GROUPS} check groups`);
+  const ids = new Set<string>();
+  const seen = new Map<string, string>();
+  const out = (raw as Record<string, unknown>[]).map((g, i) => {
+    const id = String(g?.id ?? "").trim();
+    const L = `check group ${i + 1}`;
+    if (!GROUP_ID.test(id)) fail(`${L}: id must be letters, digits, - or _`);
+    if (ids.has(id)) fail(`duplicate check group id "${id}"`);
+    ids.add(id);
+    const name = typeof g.name === "string" ? g.name.trim().slice(0, 40) : "";
+    if (!name) fail(`${L}: name is required`);
+    if (!Array.isArray(g.steps) || g.steps.length === 0) fail(`check group "${name}": pick at least one step`);
+    const members = (g.steps as unknown[]).map(String);
+    for (const st of members) {
+      if (!steps.some((x) => x.id === st)) fail(`check group "${name}": no step "${st}"`);
+      if (seen.has(st)) fail(`step "${st}" is in two check groups ("${seen.get(st)}" and "${name}")`);
+      seen.set(st, name);
+    }
+    let target: number | undefined;
+    if (g.target !== undefined && g.target !== null && g.target !== "") {
+      target = Number(g.target);
+      if (!Number.isFinite(target) || target < 0 || target > 100) fail(`check group "${name}": target must be a % from 0 to 100`);
+      target = Math.round(target * 100) / 100;
+    }
+    if (g.headline !== undefined && typeof g.headline !== "boolean") fail(`check group "${name}": headline must be true or false`);
+    const headline = g.headline !== false;
+    return { id, name, steps: [...new Set(members)], ...(target !== undefined ? { target } : {}), ...(headline ? {} : { headline: false }) };
+  });
+  const missing = steps.filter((x) => !seen.has(x.id)).map((x) => x.id);
+  if (missing.length) fail(`every step needs a check group: ${missing.map((m) => `"${m}"`).join(", ")} ${missing.length > 1 ? "have" : "has"} none`);
+  if (!out.some((g) => g.headline !== false && g.target !== undefined)) fail("at least one check group with a target must count toward the job's status");
+  return out;
+}
+
 export function validateJobInput(body: Record<string, unknown>): JobInput {
   const network = body.network;
   if (network !== "studio" && network !== "bradbury" && network !== "clarke") fail("network must be studio, bradbury or clarke");
@@ -165,12 +212,16 @@ export function validateJobInput(body: Record<string, unknown>): JobInput {
   if (network !== "bradbury" && steps.some((x) => isEvmKind(x.kind))) {
     fail("EVM steps run on the GenLayer Testnet Chain, under Bradbury: use the Bradbury network");
   }
+  if (network === "studio" && steps.some((x) => x.kind === "write" && x.appealOnFailure)) {
+    fail("appeal on failure runs on Bradbury and Clarke, not on Studio");
+  }
   return {
     name,
     network,
     schedule,
     steps,
     assertions: validateAssertions(body.assertions, steps),
+    checkGroups: validateCheckGroups(body.checkGroups, steps),
     public: body.public === true,
     preset: typeof body.preset === "string" && body.preset ? body.preset.slice(0, 40) : null,
   };

@@ -16,6 +16,19 @@ The same checks also run on **Clarke** (the second consensus deployment on chain
 
 The first job running on Uptime is **Bradbury Heartbeat**. Every hour it runs five test types against GenLayer's **Bradbury** testnet, each one way real contracts depend on the network. It is also built to appeal one answer every fifth hour; the dashboard counts the appeals actually sent. When a type goes red, that capability is broken for real contracts. Prompts and the answer key are constants in `contracts/src/heartbeat.py`, which grades every answer itself. Dashboard: `/examples/bradbury-heartbeat`.
 
+### Score: uptime and capabilities
+
+The Heartbeat is scored like any job, with four check groups (`frontend/src/lib/heartbeat/groups.ts`):
+
+| Group | Checks | Target |
+|---|---|---|
+| **Uptime** (core; the public status) | canary deploy, `bump`, F0 web fetch | 99% |
+| Web and AI answers | r1, r2, r3, r4, r6, r9 | 95% |
+| Summaries | r5 | 90% |
+| Vision (beta) | r7, r8 | tracked, no target |
+
+A check passes when the contract graded its answer `correct` on the first try. Uptime-side misses (a tx we could not send, a gas-spike skip, a result we could not read back, a decided probe with no grade) are left out of the score and counted apart (`uptimeSide`). A submit that failed in transit is retried once, only when the relayer's pending nonce shows nothing was broadcast. Probes that end with no majority or a timeout are appealed once (failure appeals, `appealReason: "failure"`); the result after the appeal is reported next to the first try, and failure appeals stay out of the every-5th-tick benchmark appeal stats. The dashboard's status, the home page's live strip and the jobs list use only the Uptime group; the other groups are capabilities.
+
 ## What a tick does
 
 | Type | Probe | What it calls | Consensus | Graded |
@@ -197,6 +210,21 @@ A **job** is one network plus one or more **steps**, each an ordinary GenLayer a
 - **Placeholders** in string args: `{{job_id}}`, `{{run_id}}` (`<group>:<slot>`, stable across retries), `{{slot}}` (unix seconds; a bare `"{{slot}}"` becomes an integer), `{{relayer}}` (the address that signs runs; the preset contracts file results under it).
 - **Tracking.** Per step run: tx hash, status (`PENDING`, `ACCEPTED`, `FINALIZED`, `UNDETERMINED`, `TIMEOUT`, `SUBMIT_FAILED`, `ERROR`), recorded result (deploys: `{ address }`; reads: the returned value; writes: the execution outcome, since the node's tx view does not reliably expose return values, so read them with a `read` step), time to ACCEPTED from chain timestamps, rounds, votes, and `gasGen`. **`gasGen` is a flat estimate** (`UPTIME_RUN_COST_WEI` per tx on Bradbury) until real fees are measured.
 - **Pass/fail.** A run passes when every step succeeded and every assertion (`eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `contains`, `exists`, with an optional dot `path` into the result) on a step of that run holds.
+- **Check groups and score.** Optional `checkGroups` put the steps in named sets, each with an optional `target` (%) and `headline` (counts toward the job's status, default true). Every step is in exactly one group, and at least one headline group has a target. Without groups a job has one, "All checks" (every step, target 100%), so it behaves as before. A step's **outcome** is `ok`, `fail` (the network's: no majority, a timeout, a revert, a failed assertion), `ours` (Uptime's: a tx we could not send or read back; never counted) or `pending`. A group's day is **green** when its first-try pass rate (`ok / (ok + fail)`) reaches the target, **amber** below it, **red** under 50% or with nothing passing, **tracked** without a target, empty without checks. The job's status is the worst of its headline groups with a target. The job page draws one calendar row per group; `/api/jobs/:id/days` adds `groups`, `groupDays` and `scores` (1, 7 and 30 days) next to `days`, and each run in `/runs` adds `groups` and per step `outcome` / `firstOutcome` / `appealed`.
+- **Appeal on failure.** A `write` step with `"appealOnFailure": true` (Bradbury and Clarke; refused on Studio) is appealed once when it ends with no majority or a leader/validators timeout, while the decision is still open (the every-minute `/api/cron/appeals` watches for it). The score keeps the first try; the result after the appeal is shown next to it. The bond (about 0.05 GEN, `getMinAppealBond`) is part of the step's cost, charged to the pool.
+
+  ```jsonc
+  "steps": [
+    { "id": "deploy", "kind": "deploy", "preset": "canary", "args": ["{{slot}}"] },
+    { "id": "ask", "kind": "write", "contract": "0x…", "method": "ask", "args": ["…"], "appealOnFailure": true }
+  ],
+  "checkGroups": [
+    { "id": "uptime", "name": "Uptime", "steps": ["deploy"], "target": 99 },
+    { "id": "answers", "name": "AI answers", "steps": ["ask"], "target": 95, "headline": false }
+  ]
+  ```
+
+  In the wizard: Advanced → Check groups (name, target %, "counts toward the job's status"), and a group picker plus the appeal option on each step.
 - **Export.** `GET /api/jobs/:id/runs?format=rows` gives one flat row per step run, in the `/api/heartbeat?format=rows` shape (time in ms, status, latency_sec, rounds, votes_*, answer, tx, error), for Grafana Infinity.
 
 API: `POST /api/auth/nonce`, `POST /api/auth/verify` (SIWE / EIP-4361, EOA signatures), `POST /api/auth/logout`, `GET /api/me`; `GET`/`POST /api/jobs` (`?public=1` lists public example jobs without sign-in); `GET`/`PATCH`/`DELETE /api/jobs/:id`; `POST /api/jobs/:id/pause|resume`; `GET /api/jobs/:id/runs?limit=&format=json|rows`; `GET /api/presets?network=`.

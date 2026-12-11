@@ -33,10 +33,14 @@ export interface ProbeRecord {
   qid?: string; // probe id (f0-status, r1-extract, ...); absent for deploy and write
   txHash?: `0x${string}`;
   submittedAt: number; // unix seconds, wall clock
+  retried?: boolean; // the first submit failed before anything was sent; this is the one retry
   // Set on the first rotating probe of every 5th tick: appeal it once decided.
   appealDue?: boolean;
-  // Appeal records: the probe being appealed, and its state before.
+  // Appeal records: the probe being appealed, and its state before. `benchmark` = the every-5th
+  // appeal (absent on older records); `failure` = filed because the probe failed (no majority or
+  // a timeout), to measure whether the network recovers (lib/heartbeat/runner.ts).
   appealOf?: string;
+  appealReason?: "benchmark" | "failure";
   statusBefore?: string;
   answerBefore?: string;
   gradeBefore?: Grade;

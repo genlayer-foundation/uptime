@@ -20,6 +20,14 @@
 // Assertions run on a step's recorded `result` (dot `path`, e.g.
 // "result.ok"); a run passes when every step succeeded and every assertion
 // on a step of that run holds.
+//
+// Check groups (`checkGroups`, lib/jobs/scoring.ts) score a job's steps in named sets, each with
+// an optional target: a day is green when at least `target` % of the group's network outcomes
+// succeeded, amber below it, red under 50% (or nothing succeeded). Failures on Uptime's side
+// (never sent, never read back) are left out of every score and shown apart. The job's headline
+// status is the groups with `headline` (default true). No groups = one group "All", every step,
+// target 100. A GenLayer write with `appealOnFailure` is appealed once when it ends with no
+// majority or a timeout; its first try and its result after the appeal are both kept.
 
 // "clarke" (GenLayer Clarke, the second consensus deployment on chain 4221) runs system jobs
 // only for now (the Clarke Heartbeat): user jobs are refused there (spec.ts).
@@ -36,11 +44,25 @@ export type Step =
       args: unknown[];
       value?: string;
       schedule?: Schedule;
+      /** Appeal once when the tx ends UNDETERMINED or in a timeout (Bradbury, Clarke). */
+      appealOnFailure?: boolean;
     }
   | { kind: "deploy"; id: string; code?: string; preset?: string; args: unknown[]; schedule?: Schedule }
   | { kind: "read"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule }
   | { kind: "evm-write"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule }
   | { kind: "evm-read"; id: string; contract: string; method: string; args: unknown[]; schedule?: Schedule };
+
+/** A named set of a job's steps, scored together. */
+export type CheckGroup = {
+  id: string; // letters, digits, - or _; unique in the job
+  name: string;
+  steps: string[]; // step ids; each step is in exactly one group (its assertions count with it)
+  target?: number; // % (0-100) of network outcomes that must succeed for a green day; absent = tracked only
+  headline?: boolean; // counts toward the job's status (default true)
+};
+
+/** How one check (a step of a run) ended: ok, a network failure, Uptime's own failure, or not yet decided. */
+export type CheckOutcome = "ok" | "fail" | "ours" | "pending";
 
 export type Assertion = {
   step: string;
@@ -63,6 +85,7 @@ export type Job = {
   schedule: Schedule;
   steps: Step[];
   assertions: Assertion[];
+  checkGroups?: CheckGroup[]; // absent = one group "All"
   poolId?: string;
   paused: boolean;
   state?: JobLifecycle; // absent from older backends: fall back to `paused`
@@ -80,6 +103,9 @@ export type StepRun = {
   timeToAcceptedMs?: number;
   gasGen?: string;
   error?: string;
+  outcome?: CheckOutcome; // scored when decided (lib/jobs/scoring.ts)
+  firstOutcome?: CheckOutcome; // before an appeal on failure; absent = not appealed
+  appealed?: { at: string; error?: string }; // appealOnFailure: when it was filed, or why it was refused
 };
 
 // `skipped`: the scheduler refused this slot (why); `unfunded`: because the
@@ -95,4 +121,7 @@ export type Run = {
   skipped?: string;
   unfunded?: boolean;
   manual?: { by: string };
+  // Per check group: how this run's checks in it ended ("fail" if any failed, else "ours" if any
+  // was ours, else "pending" while one is undecided, else "ok"). Absent from older backends.
+  groups?: Record<string, CheckOutcome>;
 };

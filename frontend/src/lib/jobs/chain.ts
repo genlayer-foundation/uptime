@@ -26,6 +26,9 @@ export interface ChainClient {
   writeContract(a: { address: `0x${string}`; functionName: string; args?: unknown[]; value: bigint }): Promise<unknown>;
   readContract(a: { address: `0x${string}`; functionName: string; args?: unknown[] }): Promise<unknown>;
   getTransaction(a: { hash: `0x${string}` }): Promise<ChainTx>;
+  // Appeals on failure (genlayer-js 2.x, Bradbury and Clarke); absent = the network has none.
+  getMinAppealBond?(a: { txId: `0x${string}` }): Promise<bigint>;
+  appealTransaction?(a: { txId: `0x${string}`; value: bigint }): Promise<unknown>;
 }
 
 export interface ChainTx {

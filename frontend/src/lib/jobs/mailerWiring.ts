@@ -30,7 +30,7 @@ export async function digestSource(jobId: string, since: Date) {
   if (!job) return null;
   const sinceSec = Math.floor(since.getTime() / 1000);
   const runs = (await repo.listRuns(jobId, DIGEST_MAX_RUNS)).filter((r) => r.state === "DONE" && r.scheduledFor >= sinceSec);
-  return { job: toJob(job), runs: runs.map(toPublicRun) };
+  return { job: toJob(job), runs: runs.map((r) => toPublicRun(r, job)) };
 }
 
 let wired = false;

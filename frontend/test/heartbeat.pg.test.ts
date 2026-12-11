@@ -99,7 +99,7 @@ describe.skipIf(!url)("Heartbeat store on Postgres", () => {
   it("serves /api/heartbeat (summary and ?format=rows) from Postgres, same shapes as before", async () => {
     await getPoolTruncate();
     const { demoSnapshot } = await import("@/lib/heartbeat/demo");
-    const { latestRun, runsSummary, summarize } = await import("@/lib/heartbeat/summary");
+    const { groupSummary, latestRun, runsSummary, summarize } = await import("@/lib/heartbeat/summary");
     const { NETWORK, getContractAddress } = await import("@/lib/genlayer/client");
     const store = await import("@/lib/heartbeat/store");
     const nowSec = Math.floor(Date.now() / 1000);
@@ -127,7 +127,17 @@ describe.skipIf(!url)("Heartbeat store on Postgres", () => {
       latestRun: latestRun(win, pending),
       recent: win.slice(-50).reverse(),
     }));
-    expect(JSON.stringify(body)).toBe(JSON.stringify(expected));
+    // Every field from before, byte for byte and in the same order; the check groups only ADD
+    // fields after them (Grafana and the testnet dashboard read the old ones).
+    const added = ["checkGroups", "groups", "headline", "groupDays", "failureAppeals", "uptimeSide"];
+    expect(Object.keys(body).slice(-added.length)).toEqual(added);
+    const old = Object.fromEntries(Object.entries(body).filter(([k]) => !added.includes(k)));
+    expect(JSON.stringify(old)).toBe(JSON.stringify(expected));
+    const extra = Object.fromEntries(Object.entries(body).filter(([k]) => added.includes(k)));
+    expect(extra).toEqual(JSON.parse(JSON.stringify(groupSummary(win, pending))));
+    const lean = await (await GET(new Request("http://localhost/api/heartbeat?hours=24&view=groups"))).json();
+    expect(lean.groups).toEqual(extra.groups);
+    expect(lean.recent).toBeUndefined();
 
     const rowsRes = await GET(new Request("http://localhost/api/heartbeat?hours=24&format=rows"));
     const rows = await rowsRes.json();
@@ -135,6 +145,7 @@ describe.skipIf(!url)("Heartbeat store on Postgres", () => {
     expect(Object.keys(rows[0])).toEqual([
       "time", "tick", "kind", "type", "probe", "status", "grade", "correct", "injected", "appeal_outcome", "upheld",
       "latency_sec", "finalized_sec", "rounds", "votes_agree", "votes_disagree", "votes_timeout", "answer", "tx", "error",
+      "appeal_reason", "retried",
     ]);
     expect(rows[0].time).toBe(win[0].submittedAt * 1000);
     expect(rows.at(-1).tx).toBe(win.at(-1)!.txHash ?? "");

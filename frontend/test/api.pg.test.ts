@@ -233,7 +233,12 @@ describe.skipIf(!url)("API against Postgres", () => {
     ];
     expect(await repo.dailyRuns(id, now - 365 * 86_400)).toEqual(expected);
     const res = await daysRoute.GET(req(`/api/jobs/${id}/days`), ctx(id));
-    expect(await res.json()).toEqual({ days: expected });
+    const body = await res.json();
+    // `days` is unchanged; the check groups ride along (these runs have no step rows: no checks).
+    expect(body.days).toEqual(expected);
+    expect(body.groups).toEqual([{ id: "all", name: "All checks", steps: ["w"], target: 100, headline: true }]);
+    expect(body.groupDays).toEqual([]);
+    expect(Object.keys(body.scores)).toEqual(["1", "7", "30"]);
     // Private job: a visitor without a session gets a 404; public: anyone.
     expect((await daysRoute.GET(new Request(`${BASE}/api/jobs/${id}/days`), ctx(id))).status).toBe(404);
     await repo.updateJob(id, { public: true });
@@ -282,9 +287,12 @@ describe.skipIf(!url)("API against Postgres", () => {
     const pub: Run = toPublicRun(run);
     expect(pub.pass).toBe(true);
     expect(pub.steps).toEqual([
-      { stepId: "d", status: "ACCEPTED", txHash: "0xd0", result: { address: C1, execution: null }, timeToAcceptedMs: 12_000, gasGen: "0.000000000000000007" },
-      expect.objectContaining({ stepId: "r", status: "ACCEPTED", result: 5 }),
+      { stepId: "d", status: "ACCEPTED", txHash: "0xd0", result: { address: C1, execution: null }, timeToAcceptedMs: 12_000, gasGen: "0.000000000000000007", outcome: "ok" },
+      expect.objectContaining({ stepId: "r", status: "ACCEPTED", result: 5, outcome: "ok" }),
     ]);
+    // Scored when decided, stored with the step (migration 017), and rolled up per group.
+    expect(run.steps.map((s) => s.outcome)).toEqual(["ok", "ok"]);
+    expect(toPublicRun(run, (await repo.getJob(id))!).groups).toEqual({ all: "ok" });
     expect(await repo.lastDeployAddress(id, "d")).toBe(C1);
     expect(toRows([run])[0]).toMatchObject({ runId: run.id, jobId: id, stepId: "d", status: "ACCEPTED", pass: true, pass_num: 1, latency_sec: 12, timeToAcceptedMs: 12_000, tx: "0xd0", txHash: "0xd0", gasGen: "0.000000000000000007" });
 
@@ -354,6 +362,68 @@ describe.skipIf(!url)("API against Postgres", () => {
     });
     expect(await repo.unsettled("clarke", now + 10, 10)).toEqual([]);
     await repo.updateJob(made.id, { state: "deleted" });
+  });
+
+  it("check groups: migration 017 applies itself, renames the Heartbeat's probe steps, and scores per day", async () => {
+    const { PgRepo, resetScoringSchemaCache } = await import("@/lib/jobs/repo");
+    const { getPool } = await import("@/lib/jobs/db");
+    const { newId, poolIdFor } = await import("@/lib/jobs/ids");
+    const pool = getPool();
+    const repo = new PgRepo(pool);
+    const now = Math.floor(Date.now() / 1000);
+    // A Heartbeat-like system job with a pre-017 "probe" step run, and a user job with groups.
+    const hbId = newId();
+    await pool.query("DELETE FROM jobs WHERE system AND preset = 'heartbeat' AND network = 'studio'");
+    await repo.createJob({
+      id: hbId, owner: account.address.toLowerCase(), name: "hb", network: "studio", preset: "heartbeat", system: true,
+      schedule: { everyMinutes: 60 }, steps: [{ id: "r3-laws", kind: "write", contract: C1, method: "probe", args: [] }],
+      assertions: [], state: "paused", public: false, poolId: poolIdFor(hbId), schedules: [],
+    });
+    const hbRun = (await repo.createRun({ id: newId(), jobId: hbId, group: "job", scheduledFor: now - 60, state: "RUNNING" }))!;
+    await repo.saveStepRun(hbRun.id, { idx: 0, stepId: "probe", kind: "write", status: "ACCEPTED", txHash: "0x1", result: { qid: "r3-laws" } } as never);
+
+    await pool.query(`ALTER TABLE step_runs DROP CONSTRAINT IF EXISTS step_runs_outcome_check;
+      ALTER TABLE step_runs DROP CONSTRAINT IF EXISTS step_runs_first_outcome_check;
+      ALTER TABLE step_runs DROP COLUMN outcome, DROP COLUMN first_outcome, DROP COLUMN appeal;
+      ALTER TABLE jobs DROP COLUMN check_groups;
+      DELETE FROM schema_migrations WHERE name = '017_check_groups.sql'`);
+    resetScoringSchemaCache();
+    // Reads without the columns still work; the first scoring call applies 017.
+    expect((await repo.getJob(hbId))!.checkGroups).toBeNull();
+    expect(await repo.dailyChecks(hbId, 0)).toEqual([expect.objectContaining({ step: "r3-laws", first: "ok", final: "ok" })]);
+    expect((await repo.listRuns(hbId, 5))[0].steps.map((x) => x.stepId)).toEqual(["r3-laws"]);
+    expect((await pool.query("SELECT 1 FROM schema_migrations WHERE name = '017_check_groups.sql'")).rowCount).toBe(1);
+
+    const id = newId();
+    const groups = [
+      { id: "up", name: "Up", steps: ["a"], target: 99 },
+      { id: "x", name: "X", steps: ["b"], headline: false },
+    ];
+    await repo.createJob({
+      id, owner: account.address.toLowerCase(), name: "groups", network: "bradbury", preset: null, checkGroups: groups,
+      schedule: { everyMinutes: 60 },
+      steps: [{ id: "a", kind: "write", contract: C1, method: "m", args: [], appealOnFailure: true }, { id: "b", kind: "read", contract: C1, method: "v", args: [] }],
+      assertions: [], state: "paused", public: false, poolId: poolIdFor(id), schedules: [],
+    });
+    expect((await repo.getJob(id))!.checkGroups).toEqual(groups);
+    const run = (await repo.createRun({ id: newId(), jobId: id, group: "job", scheduledFor: now - 120, state: "RUNNING" }))!;
+    expect(await repo.claimAppeal(run.id, 0, now)).toBe(false); // no step row yet
+    await repo.saveStepRun(run.id, { idx: 0, stepId: "a", kind: "write", status: "UNDETERMINED", txHash: "0x2", outcome: "fail" } as never);
+    await repo.saveStepRun(run.id, { idx: 1, stepId: "b", kind: "read", status: "ERROR", error: "fetch failed" } as never); // no outcome: derived
+    expect(await repo.claimAppeal(run.id, 0, now)).toBe(true);
+    expect(await repo.claimAppeal(run.id, 0, now)).toBe(false); // once
+    const [a] = (await repo.listRuns(id, 1))[0].steps;
+    expect(a.appeal).toMatchObject({ at: now, status: "claimed" });
+    await repo.saveStepRun(run.id, { ...a, status: "ACCEPTED", outcome: "ok", firstOutcome: "fail", appeal: { at: now, rounds: 1, status: "UNDETERMINED", bondWei: "5" } });
+    const day = new Date((now - 120) * 1000).toISOString().slice(0, 10);
+    expect(await repo.dailyChecks(id, now - 86_400)).toEqual([
+      { day, step: "a", first: "fail", final: "ok", n: 1 },
+      { day, step: "b", first: "ours", final: "ours", n: 1 },
+    ]);
+    expect(await repo.appealJobsActive()).toBe(false); // paused
+    await repo.updateJob(id, { state: "active" });
+    expect(await repo.appealJobsActive()).toBe(true);
+    await pool.query("DELETE FROM jobs WHERE id = ANY($1)", [[id, hbId]]);
   });
 
   it("the Postgres AlertsRepo round-trips the mailer's ledger", async () => {

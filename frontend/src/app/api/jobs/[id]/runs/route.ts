@@ -23,5 +23,5 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 100, 1), 1000);
   const runs = await repo.listRuns(j.id, limit);
   if (url.searchParams.get("format") === "rows") return NextResponse.json(toRows(runs));
-  return NextResponse.json({ runs: runs.map(toPublicRun) });
+  return NextResponse.json({ runs: runs.map((r) => toPublicRun(r, j)) });
 }

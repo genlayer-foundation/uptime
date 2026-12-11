@@ -62,7 +62,7 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
 - Migrations are append-only `frontend/migrations/NNN_*.sql`, applied by
   `npm run db:migrate`. 001 is the jobs schema, 010 the mailer's, 011 the Heartbeat's results, 012 the self-serve alert settings,
   013 lets the Heartbeat record `write` probes (KV is only a fallback without `DATABASE_URL` or before
-  011 + 013; see README "Store"), 014 indexes manual runs, 015 was the dedicated chain heartbeat's (retired 2026-12-10: it is now an ordinary job with EVM steps; the table is unused), 016 adds `heartbeat_probes.network` and lets jobs be on `clarke` (the Heartbeat store applies 016 itself when missing: the production `DATABASE_URL` is readable only by the deployment).
+  011 + 013; see README "Store"), 014 indexes manual runs, 015 was the dedicated chain heartbeat's (retired 2026-12-10: it is now an ordinary job with EVM steps; the table is unused), 016 adds `heartbeat_probes.network` and lets jobs be on `clarke` (the Heartbeat store applies 016 itself when missing: the production `DATABASE_URL` is readable only by the deployment). 017 is check groups (`jobs.check_groups`, `step_runs.outcome/first_outcome/appeal`; renames the Heartbeat's old "probe" step runs to their probe id); `lib/jobs/repo.ts` applies it itself when missing, the same way.
 - **"Run now" is the visitor's, end to end** (`lib/jobs/manual.ts`): their wallet signs and pays,
   the server records a tx only after reading it from the chain (sender, contract, byte-exact
   calldata, age, unused hash). Manual runs (group `manual`) are never billed to the pool, never
@@ -81,6 +81,14 @@ Overview, probe table and setup: `README.md`. External surface: `INTEGRATIONS.md
   (`CLARKE_PRESET_CONTRACTS`, env overrides `UPTIME_WEBPROBE_CLARKE` / `UPTIME_ASK_CLARKE`). Nothing is sent
   before `assertOverlayOpen(CLARKE)` (`networkClosed` per dispatch; a closed overlay = a SKIPPED run).
   Heartbeat records are per network (`storeFor(net)`); KV is Bradbury's only.
+- **Check groups score every job the same way** (`lib/jobs/scoring.ts`): first try only, `ours`
+  (Uptime-side) never counts, green ≥ target / amber below / red < 50% or nothing passed. No
+  groups = one "All checks" group at 100%. The Heartbeat's groups are `lib/heartbeat/groups.ts`;
+  its public status is the core group ("Uptime") only. `/api/heartbeat` and the jobs APIs only ever
+  ADD fields (Grafana and the testnet dashboard read the old ones; `test/heartbeat.pg` pins them).
+- **Appeal on failure** (`appealOnFailure` on a write; Bradbury/Clarke) appeals once, claimed
+  atomically BEFORE the bond is sent. The Heartbeat's runner retries a failed submit once only when
+  the relayer's pending nonce is unchanged and never on a gas-spike skip; consensus failures are never retried.
 - **UptimePool v2** (`contracts/evm/src/UptimePoolV2.sol`, community pools) is switched on by
   `UPTIME_POOL_V2_BRADBURY` alone; unset = v1 everywhere and the backing UI hidden.
 

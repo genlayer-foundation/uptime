@@ -1,7 +1,7 @@
 // Editable wizard state and its conversion to the shared Job shape.
 // Args and expected values are edited as JSON text and parsed on the way out.
 
-import type { Assertion, Network, Schedule, Step } from "@/lib/jobs/types";
+import type { Assertion, CheckGroup, Network, Schedule, Step } from "@/lib/jobs/types";
 import type { NewJob } from "@/lib/jobs/client";
 import { evmFunction, isEvmKind } from "@/lib/jobs/evmAbi";
 import { scheduleError } from "./schedule";
@@ -19,7 +19,12 @@ export type DraftStep = {
   code: string;
   ownSchedule: boolean;
   schedule: Schedule;
+  appealOnFailure: boolean; // write steps on Bradbury and Clarke
+  group: string; // the DraftGroup's uid; "" = none (only valid without groups)
 };
+
+/** A check group being edited (lib/jobs/scoring.ts). Steps join it by `DraftStep.group`. */
+export type DraftGroup = { uid: string; name: string; targetText: string; headline: boolean };
 
 export type DraftAssertion = { uid: string; step: string; path: string; op: Assertion["op"]; expectedText: string };
 
@@ -32,6 +37,7 @@ export type Draft = {
   schedule: Schedule;
   steps: DraftStep[];
   assertions: DraftAssertion[];
+  groups: DraftGroup[]; // empty = the default group, "All checks"
   funding: Funding;
   public: boolean;
 };
@@ -61,6 +67,8 @@ export function blankStep(kind: Step["kind"], existing: DraftStep[]): DraftStep 
     code: "",
     ownSchedule: false,
     schedule: { everyMinutes: 60 },
+    appealOnFailure: false,
+    group: "",
   };
 }
 
@@ -79,9 +87,66 @@ export function stepToDraft(s: Step): DraftStep {
   } else {
     d.contract = s.contract;
     d.method = s.method;
-    if (s.kind === "write") d.value = s.value ?? "";
+    if (s.kind === "write") {
+      d.value = s.value ?? "";
+      d.appealOnFailure = s.appealOnFailure === true;
+    }
   }
   return d;
+}
+
+/** A group's id from its name: letters, digits and -, unique among `taken`. */
+export function groupSlug(name: string, taken: string[]): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "group";
+  let id = base;
+  for (let i = 2; taken.includes(id); i++) id = `${base}-${i}`;
+  return id;
+}
+
+/** Stored groups → editable ones, and each step's group. */
+export function groupsToDraft(groups: CheckGroup[] | undefined, steps: DraftStep[]): { groups: DraftGroup[]; steps: DraftStep[] } {
+  if (!groups?.length) return { groups: [], steps };
+  const drafts = groups.map((g) => ({ uid: uid(), name: g.name, targetText: g.target === undefined ? "" : String(g.target), headline: g.headline !== false }));
+  return {
+    groups: drafts,
+    steps: steps.map((s) => {
+      const i = groups.findIndex((g) => g.steps.includes(s.id));
+      return { ...s, group: i >= 0 ? drafts[i].uid : "" };
+    }),
+  };
+}
+
+export function toCheckGroups(groups: DraftGroup[], steps: DraftStep[]): CheckGroup[] | undefined {
+  if (!groups.length) return undefined;
+  const ids: string[] = [];
+  return groups.map((g) => {
+    const id = groupSlug(g.name, ids);
+    ids.push(id);
+    const t = g.targetText.trim();
+    return {
+      id,
+      name: g.name.trim(),
+      steps: steps.filter((s) => s.group === g.uid).map((s) => s.id),
+      ...(t ? { target: Number(t) } : {}),
+      ...(g.headline ? {} : { headline: false }),
+    };
+  });
+}
+
+/** What keeps the groups from saving (mirrors spec.ts validateCheckGroups). */
+export function groupErrors(groups: DraftGroup[], steps: DraftStep[]): string[] {
+  if (!groups.length) return [];
+  const out: string[] = [];
+  for (const g of groups) {
+    if (!g.name.trim()) out.push("Give every check group a name.");
+    const t = g.targetText.trim();
+    if (t && !(Number.isFinite(Number(t)) && Number(t) >= 0 && Number(t) <= 100)) out.push(`"${g.name || "group"}": the target is a % from 0 to 100.`);
+    if (!steps.some((s) => s.group === g.uid)) out.push(`"${g.name || "group"}" has no step: pick its group on a step, or remove it.`);
+  }
+  const loose = steps.filter((s) => !groups.some((g) => g.uid === s.group));
+  if (loose.length) out.push(`Pick a check group for ${loose.map((s) => `"${s.id}"`).join(", ")}.`);
+  if (!groups.some((g) => g.headline && g.targetText.trim())) out.push("At least one group with a target must count toward the job's status.");
+  return out;
 }
 
 export function assertionToDraft(a: Assertion): DraftAssertion {
@@ -160,6 +225,7 @@ export function toStep(d: DraftStep): Step {
     args,
     ...(d.value.trim() && d.value.trim() !== "0" ? { value: d.value.trim() } : {}),
     ...(schedule ? { schedule } : {}),
+    ...(d.appealOnFailure ? { appealOnFailure: true } : {}),
   };
 }
 
@@ -179,24 +245,32 @@ export function assertionErrors(a: DraftAssertion, steps: DraftStep[]): string |
 }
 
 export function toNewJob(d: Draft): NewJob {
+  const checkGroups = toCheckGroups(d.groups, d.steps);
   return {
     name: d.name.trim(),
     network: d.network,
     schedule: d.schedule,
-    steps: d.steps.map(toStep),
+    // Studio has no appeals: the option is dropped there.
+    steps: d.steps.map((s) => toStep(d.network === "studio" ? { ...s, appealOnFailure: false } : s)),
     assertions: d.assertions.map(toAssertion),
+    ...(checkGroups ? { checkGroups } : {}),
     ...(d.preset ? { preset: d.preset } : {}),
     public: d.public,
   };
 }
 
-export function draftFromTemplate(t: { name: string; preset?: string; steps?: Step[]; schedule?: Schedule; assertions?: Assertion[] }, network: Network): Draft {
+export function draftFromTemplate(
+  t: { name: string; preset?: string; steps?: Step[]; schedule?: Schedule; assertions?: Assertion[]; checkGroups?: CheckGroup[] },
+  network: Network
+): Draft {
+  const g = groupsToDraft(t.checkGroups, (t.steps?.length ? t.steps : []).map(stepToDraft));
   return {
     preset: t.preset,
     name: t.name,
     network,
     schedule: t.schedule ?? { everyMinutes: 15 },
-    steps: (t.steps?.length ? t.steps : []).map(stepToDraft),
+    steps: g.steps,
+    groups: g.groups,
     assertions: (t.assertions ?? []).map(assertionToDraft),
     funding: { depositGen: "1", perRunGen: "0.01", perDayGen: "0.5" },
     public: false,

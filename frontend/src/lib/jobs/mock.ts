@@ -12,6 +12,7 @@
 
 import type { Assertion, Job, Run, Step, StepRun } from "./types";
 import { countDays } from "./calendar";
+import { checkGroupsOf, countChecks, groupDays, scoreGroups } from "./scoring";
 import type { Preset, PresetsResponse, RunRow } from "./client";
 import { evaluate } from "@/components/jobs/assert";
 import { firingsBetween } from "@/components/jobs/schedule";
@@ -555,7 +556,16 @@ export async function mockFetch(input: string, init: RequestInit = {}): Promise<
       const days = countDays(
         runsFor(job, 2000).map((r) => ({ startedAtMs: Date.parse(r.startedAt), pass: r.pass, skipped: r.skipped !== undefined }))
       );
-      return json(200, { days });
+      const groups = checkGroupsOf(job);
+      const checks = countChecks(runsFor(job, 2000).filter((r) => r.skipped === undefined && !r.manual).map((r) => ({ atMs: Date.parse(r.startedAt), steps: r.steps })));
+      const since = (n: number) => new Date(Date.now() - (n - 1) * 86_400_000).toISOString().slice(0, 10);
+      const within = (n: number) => checks.filter((c) => (c.day ?? "") >= since(n));
+      return json(200, {
+        days,
+        groups,
+        groupDays: groupDays(groups, checks),
+        scores: { "1": scoreGroups(groups, within(1)), "7": scoreGroups(groups, within(7)), "30": scoreGroups(groups, within(30)) },
+      });
     }
     if (p[2] === "runs" && method === "GET") {
       const limit = Math.min(Number(url.searchParams.get("limit") ?? 200) || 200, 2000);

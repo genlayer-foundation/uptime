@@ -11,6 +11,7 @@ import { jobPhase, PHASE } from "@/lib/jobs/display";
 import { useSession } from "./session";
 import { ErrorAlert, Loading, MockBadge, NetworkBadge, SignInGate } from "./ui";
 import { cnRate, pct, passRate, runsSince, timeAgo, timeUntil } from "./format";
+import { checkGroupsOf, runHeadline } from "@/lib/jobs/scoring";
 import { describeSchedule, nextRun } from "./schedule";
 
 type Row = { job: Job; runs: Run[] | null };
@@ -46,6 +47,12 @@ function jobState(job: Job, last: Run | undefined): { tone: Tone; label: string 
   if (!last) return { tone: "neutral", label: "Waiting" };
   if (last.skipped !== undefined) return { tone: "neutral", label: last.unfunded ? "Out of GEN" : "Skipped" };
   if (last.pass === null) return { tone: "warn", label: "Running" };
+  // The headline check groups (scoring.ts): a failure in a capability that does not count toward
+  // the status, or one on Uptime's side, does not turn the job red.
+  const head = runHeadline(checkGroupsOf(job), last.groups);
+  if (head === "ok") return { tone: "success", label: "Passing" };
+  if (head === "fail") return { tone: "danger", label: "Failing" };
+  if (head === "ours") return { tone: "warn", label: "Missed by Uptime" };
   return last.pass ? { tone: "success", label: "Passing" } : { tone: "danger", label: "Failing" };
 }
 

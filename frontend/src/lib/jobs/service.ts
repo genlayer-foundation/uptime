@@ -8,7 +8,7 @@ import { isId, newId, poolIdFor } from "./ids";
 import type { JobRow } from "./internal";
 import type { JobPatch, Repo } from "./repo";
 import { initialSchedule, resumeSchedule, toSpec } from "./schedule";
-import { groupsOf, InvalidJob, validateAssertions, validateJobInput, validateSteps } from "./spec";
+import { groupsOf, InvalidJob, validateAssertions, validateCheckGroups, validateJobInput, validateSteps } from "./spec";
 import { validateSchedule } from "./schedule";
 import { stepsRefusal } from "./targets";
 import type { Schedule, Step } from "./types";
@@ -126,7 +126,7 @@ export async function deleteJob(deps: ServiceDeps, wallet: string, id: string): 
   return { ok: true, value: got.value };
 }
 
-// PATCH: any of name, schedule, steps, assertions, public, perRunCapWei.
+// PATCH: any of name, schedule, steps, assertions, checkGroups, public, perRunCapWei.
 // Network is fixed at creation (its pool and allowlist differ).
 export async function editJob(deps: ServiceDeps, wallet: string, id: string, body: Record<string, unknown>): Promise<Outcome<JobRow>> {
   const got = await getOwned(deps, wallet, id);
@@ -160,6 +160,13 @@ export async function editJob(deps: ServiceDeps, wallet: string, id: string, bod
     }
     if (body.assertions !== undefined || body.steps !== undefined) {
       patch.assertions = validateAssertions(body.assertions ?? j.assertions, steps);
+    }
+    if (j.network === "studio" && steps.some((x) => x.kind === "write" && x.appealOnFailure)) {
+      throw new InvalidJob("appeal on failure runs on Bradbury and Clarke, not on Studio");
+    }
+    // New steps re-check the stored groups: a removed step must leave its group.
+    if (body.checkGroups !== undefined || (body.steps !== undefined && j.checkGroups)) {
+      patch.checkGroups = validateCheckGroups(body.checkGroups !== undefined ? body.checkGroups : j.checkGroups, steps);
     }
   } catch (e) {
     if (e instanceof InvalidJob) return fail(400, e.message);

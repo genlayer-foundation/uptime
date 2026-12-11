@@ -383,9 +383,12 @@ describe("Bradbury Heartbeat example job", () => {
     await dispatchDue({ ...deps, heartbeatTick: tick });
     expect(tick).toHaveBeenCalledOnce();
     await reconcile(deps);
-    const run = toPublicRun(repo.runs[0]);
-    expect(run.steps.map((s) => s.stepId)).toEqual(["canary", "bump", "status", "probe", "probe"]);
+    const run = toPublicRun(repo.runs[0], a);
+    // One check per probe id, scored in the Heartbeat's groups (lib/heartbeat/groups.ts).
+    expect(run.steps.map((s) => s.stepId)).toEqual(["canary", "bump", "status", "r1-extract", "r2-answer42"]);
     expect(run.pass).toBe(true);
+    expect(run.groups).toEqual({ core: "ok", "web-llm": "ok" });
+    expect(a!.checkGroups!.map((g) => g.id)).toEqual(["core", "web-llm", "summary", "vision"]);
     setNow(a!.schedules[0].anchorAt + 1800);
     await dispatchDue({ ...deps, heartbeatTick: tick });
     expect(tick).toHaveBeenCalledOnce();

@@ -5,7 +5,9 @@ import { SHOWCASE } from "@/components/jobs/tasks";
 import { Ago } from "@/components/heartbeat/Ago";
 import { verdict } from "@/components/heartbeat/verdict";
 import { getPending, getResults, storeConfigured } from "@/lib/heartbeat/store";
-import { runsSummary, type RunsSummary } from "@/lib/heartbeat/summary";
+import { groupSummary, runsSummary, type RunsSummary } from "@/lib/heartbeat/summary";
+import type { GroupScore } from "@/lib/jobs/scoring";
+import { LEVEL_TONE } from "@/components/jobs/levels";
 import { formatGen, readPrices } from "@/lib/pricing";
 
 // Server-rendered, refreshed at most once a minute. The live strip reads the
@@ -15,10 +17,18 @@ export const revalidate = 60;
 
 const HEARTBEAT = "/examples/bradbury-heartbeat";
 
-async function loadRuns(): Promise<RunsSummary | null> {
+interface Live {
+  runs: RunsSummary;
+  core: GroupScore | null; // the Heartbeat's public status: its headline group, "Uptime"
+}
+
+async function loadRuns(): Promise<Live | null> {
   if (!storeConfigured()) return null;
   const nowSec = Math.floor(Date.now() / 1000);
-  const work = Promise.all([getResults(nowSec - 168 * 3600), getPending()]).then(([r, p]) => runsSummary(r, p, nowSec));
+  const work = Promise.all([getResults(nowSec - 168 * 3600), getPending()]).then(([r, p]) => ({
+    runs: runsSummary(r, p, nowSec),
+    core: groupSummary(r, p).groups.find((g) => g.headline) ?? null,
+  }));
   const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
   try {
     return await Promise.race([work, timeout]);
@@ -37,7 +47,9 @@ function MoreLink({ href, children }: { href: string; children: React.ReactNode 
 }
 
 /** Live proof: our own hourly job. Misses on our side are always shown. */
-function ProofStrip({ runs }: { runs: RunsSummary | null }) {
+function ProofStrip({ live }: { live: Live | null }) {
+  const runs = live?.runs ?? null;
+  const core = live?.core ?? null;
   const v = verdict(runs);
   const done = runs ? runs.passed + runs.failed + runs.missed : 0;
   return (
@@ -46,11 +58,16 @@ function ProofStrip({ runs }: { runs: RunsSummary | null }) {
       className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-border px-4 py-3 text-sm text-muted transition-colors hover:border-border-strong hover:bg-surface"
     >
       <span className="flex items-center gap-2 font-medium text-foreground">
-        <StatusDot tone={v?.tone ?? "purple"} />
+        <StatusDot tone={core && core.rate !== null ? LEVEL_TONE[core.level] : (v?.tone ?? "purple")} />
         Live example
       </span>
       {runs && done > 0 ? (
         <>
+          {core && core.rate !== null ? (
+            <span>
+              Uptime <span className="font-mono text-foreground">{(core.rate * 100).toFixed(1)}%</span> this week
+            </span>
+          ) : null}
           <span>
             <span className="font-mono text-foreground">
               {runs.passed}/{done}
@@ -107,7 +124,7 @@ export default async function Home() {
         </div>
       </section>
 
-      <ProofStrip runs={runs} />
+      <ProofStrip live={runs} />
 
       <div className="mt-14 space-y-14">
         <Section id="how-it-works" title="How it works">
