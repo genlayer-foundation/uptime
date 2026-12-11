@@ -59,7 +59,10 @@ export interface Deployment {
   ethRpc?: string;
   /** Plain EVM chain RPC (no gen_*). Rate-limited without a Conduit key. Use for the pool contract. */
   chainRpc: string;
+  /** Plain EVM explorer of the chain (blocks, EVM transactions, the pool). */
   chainExplorer: string;
+  /** GenLayer explorer of this deployment: its transactions (`/tx/<hash>`) and contracts (`/address/<a>`). */
+  genlayerExplorer: string;
   /**
    * First epoch (Staking.epoch()) in which this deployment accepts GenLayer transactions
    * (intelligent-contract deploys, writes, appeals). Before it, only the EVM layer is usable:
@@ -90,6 +93,7 @@ const BRADBURY_PHASE_3: Deployment = {
   ethRpc: "https://rpc.testnet-chain.genlayer.com",
   chainRpc: "https://rpc.testnet-chain.genlayer.com",
   chainExplorer: "https://scan.testnet-chain.genlayer.com",
+  genlayerExplorer: "https://scan.bradbury.genlayer.com",
   contracts: {
     addressManager: "0x0192C6C9482251790965B7136352B26234d81d79",
     consensusMain: "0x0f4F0e05475723790E4a2ed0598370783C300926",
@@ -123,9 +127,11 @@ export const BRADBURY: Deployment = BRADBURY_PHASE_3;
  * Clarke AND on the Phase 3 node alike (2026-12-07), so that is the check, not Clarke's epoch.
  * NEXT_PUBLIC_CLARKE_GENLAYER_RPC overrides the node.
  *
- * Epoch 0 started 2026-11-26 13:05:24 UTC and cannot end before 2026-12-10 13:05:24 UTC. No
- * GenLayer transaction can run before epoch 1 (`overlayFromEpoch`). Uptime has no Clarke job
- * yet: this entry is config only, and not in `CHAINS` (no jobs UI, no signer, no pool).
+ * Explorer https://scan.clarke.genlayer.com (live 2026-12-11).
+ *
+ * Epoch 0 started 2026-11-26 13:05:24 UTC; GenLayer transactions open at epoch 1
+ * (`overlayFromEpoch`). Checked 2026-12-11: epoch 2, overlay open, node 0 blocks behind. Uptime has
+ * no Clarke job yet: this entry is config only, and not in `CHAINS` (no jobs UI, no signer, no pool).
  */
 export const CLARKE: Deployment = {
   name: "GenLayer Clarke",
@@ -136,6 +142,7 @@ export const CLARKE: Deployment = {
   ethRpc: "https://rpc.testnet-chain.genlayer.com",
   chainRpc: "https://rpc.testnet-chain.genlayer.com",
   chainExplorer: "https://scan.testnet-chain.genlayer.com",
+  genlayerExplorer: "https://scan.clarke.genlayer.com",
   overlayFromEpoch: 1,
   contracts: {
     addressManager: "0xA79dA7c238905fD0F10298cD579B0733ad1B1d0E",

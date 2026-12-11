@@ -1,8 +1,8 @@
 // Server-only, read-only: is a consensus deployment ready for GenLayer transactions?
 //
 // Everything here is an EVM-layer read (chain RPC) plus one node read (gen_syncing). It signs
-// nothing and sends nothing, so it is safe before a deployment's overlay opens (Clarke: epoch 0
-// until at least 2026-12-10). A Clarke Heartbeat must call assertOverlayOpen() before it submits
+// nothing and sends nothing, so it is safe before a deployment's overlay opens (Clarke opened at
+// epoch 1; epoch 2 on 2026-12-11). A Clarke Heartbeat must call assertOverlayOpen() before it submits
 // anything: `overlayFromEpoch` is checked against the live Staking.epoch(), never assumed.
 //
 // Not wired to any route or cron yet.

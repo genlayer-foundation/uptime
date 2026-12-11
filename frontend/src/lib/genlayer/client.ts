@@ -10,7 +10,7 @@ import { routeDeployment } from "./rpcRoute";
 export const NETWORK = {
   name: "Bradbury",
   chain: bradburyChain,
-  explorerUrl: "https://explorer-bradbury.genlayer.com",
+  explorerUrl: BRADBURY.genlayerExplorer,
 };
 
 export function getContractAddress(): `0x${string}` | undefined {
